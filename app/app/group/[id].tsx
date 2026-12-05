@@ -1,0 +1,1407 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
+import { Alert } from '../../src/notice'
+import { SafeAreaView } from 'react-native-safe-area-context'
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router'
+import { useApi } from '../../src/auth'
+import { ConversationActions } from '../../src/ConversationActions'
+import { groupConversationLines } from '../../src/conversationText'
+import { ApiError, newSendId } from '../../src/api'
+import { DesktopChatShell, useDesktopSplit } from '../../src/DesktopShell'
+import { errorMessage, useFocusPolling, useNow } from '../../src/hooks'
+import { readCache, writeCache } from '../../src/cache'
+import { ChatSearch } from '../../src/ChatSearch'
+import { TextPrompt } from '../../src/TextPrompt'
+import { MemberMenu } from '../../src/MemberMenu'
+import { takeDelivery } from '../../src/share'
+import { setViewing, useConversationWindowFocus } from '../../src/viewing'
+import { AttachSheet, Bubble, ChatHeader, ChatIntro, ChatWallpaper, Composer, DaySeparator, MentionBar, SelectionLayer, StarterChip, WorkSteps, groupEdges } from '../../src/chatUi'
+import { ReplyContext, showReplyExcerpt, useVisibleReplies } from '../../src/ReplyContext'
+import { groupQuoteTarget, groupReplyLinks, isMine } from '../../src/chatGroups'
+import { stepWords } from '../../src/steps'
+import { clockTime, dayKey, dayLabel, sendingWord } from '../../src/format'
+import { markGroupSeen, recordGroupRead, retryGroupRead } from '../../src/groupSeen'
+import { usePalette, useTextColor } from '../../src/theme'
+import { use24HourClock } from '../../src/preferences'
+import { useDraft } from '../../src/drafts'
+import { journalEnd, journalLeftovers, journalStart, stillUnsent } from '../../src/sendJournal'
+import { Avatar, Banner, GroupAvatar, SmallButton } from '../../src/ui'
+import { ActionSheet, type SheetOption } from '../../src/ActionSheet'
+import { handleLine, PersonAvatar } from '../../src/friendsUi'
+import { Ionicons } from '@expo/vector-icons'
+import { WheelFlip } from '../../modules/wheel-flip'
+import type { FriendsList, GroupCheck, GroupMember, GroupMessage, GroupTranscript, PickedFile } from '../../src/types'
+import { CheckCard } from '../../src/CheckCard'
+import { TaskShareButton } from '../../src/TaskShareButton'
+import { conversationRange, setGroupSendsBusy } from '../../src/groupConversations'
+import { dueText, isLate, pinnedTasks } from '../../src/tasks'
+import { toast } from '../../src/toast'
+import { addFiles, batchFiles, fitTotal, isImageName, limitMb, MAX_FILE_BYTES, MAX_FILES_PER_MESSAGE, pickFailureText, pickFiles, tooLargeMessage } from '../../src/pickFile'
+import { pasteImageFile, usePastedPicture, useClipboardImage, type PasteResult } from '../../src/pasteImage'
+import { useWebFileIntake } from '../../src/webFileIntake'
+import { setUpdateHold, withUpdateHold } from '../../src/updateHold'
+import { deliverLateSend, onLateSend } from '../../src/lateSends'
+import { addInFlight, markLanded, pruneLanded, removeInFlight, useInFlight, type Flight } from '../../src/inFlight'
+import { withReply, type ReplyTarget } from '../../src/reply'
+import { mentionHandle } from '../../src/mentions'
+import { t, tn } from '../../src/i18n'
+import { GalleryProvider } from '../../src/gallery'
+
+/** A line the server holds (local and offline copies carry other ids). */
+const isUuidLike = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+
+/** A send that failed, with the server message ids that already existed when it was sent. */
+type FailedSend = GroupMessage & { seen: string[]; sendId?: string }
+/** Typed while the bots were still answering: sent in order once they finish. */
+/** `files`: sent together in one turn (`file`: one, as queued by an older version). */
+type QueuedSend = GroupMessage & { file?: PickedFile; files?: PickedFile[]; caption?: string; localUri?: string; failed?: string; sendId?: string }
+
+const queuedFiles = (q: QueuedSend): PickedFile[] => q.files ?? (q.file ? [q.file] : [])
+
+type Outgoing = GroupMessage & { localUri: string; knownIds: Set<string>; sendId?: string }
+
+const FAST_MS = 2_000
+const SLOW_MS = 10_000
+// A quick return to the same chat must not start a second edit while the first is in flight.
+const pendingNicknames = new Set<string>()
+
+/** One empty list for "no steps": a new one on each draw would rebuild the message list every time. */
+const NO_STEPS: { label: string; done: boolean }[] = []
+
+export default function GroupScreen() {
+  // fId/fName/fHandle: opened from a friend, so the header is right before the chat loads.
+  const { id, fId, fName, fHandle } = useLocalSearchParams<{ id: string; fId?: string; fName?: string; fHandle?: string }>()
+  const api = useApi()
+  const p = usePalette()
+  const [data, setData] = useState<GroupTranscript | null>(() => readCache<GroupTranscript>(`group:${id}`))
+  const [searchScope, setSearchScope] = useState<string | null>(null)
+  const [waking, setWaking] = useState(false)
+  const [wakeError, setWakeError] = useState<string | null>(null)
+  // Members that are asleep or turned off cannot answer: say so, with a Wake button.
+  const offline = (data?.group.members ?? []).filter((m) => m.key.startsWith('instance:') && m.status !== 'running' && m.status !== 'error')
+  const offlineStarting = offline.length > 0 && offline.every((m) => m.status === 'starting' || m.status === 'creating')
+  const [error, setError] = useState<string | null>(null)
+  const [text, setText] = useDraft(id ? `group:${id}` : '')
+  const [sending, setSending] = useState(false)
+  const flightKey = `group:${id}`
+  const [starting, setStarting] = useState(false)
+  // A "New chat" is on its way to the server: a message typed meanwhile waits, so it lands in the new chat.
+  const [resetting, setResetting] = useState(() => pendingResets.has(id))
+  // Continue of an earlier conversation on its way: sends wait for it, like for New chat.
+  const [continuing, setContinuing] = useState(false)
+
+  const conversationId = data?.group.id === id ? data.conversationId : null
+  useEffect(() => setSearchScope(null), [id, conversationId])
+  const canSearch = !!conversationId && !continuing && !resetting
+  const searchOpen = canSearch && searchScope === conversationId
+  const running = Boolean(data?.turn?.running) || starting
+
+  // Always the full transcript (the server returns the newest 200): a bot line
+  // that is still streaming keeps its createdAt, so an `after` cursor would
+  // miss its later text.
+  // Messages that did not reach the server, kept apart from the polled transcript
+  // so they stay on screen with a retry until resent.
+  // Kept on the phone too, so leaving the chat or an update restart does not lose them.
+  const [failedLocal, setFailedLocal] = useState<FailedSend[]>(() => readCache<FailedSend[]>(`gfailed:${id}`) ?? [])
+  useEffect(() => writeCache(`gfailed:${id}`, failedLocal), [id, failedLocal])
+  // Kept on the phone like failed sends, so leaving the chat does not lose them.
+  const [queue, setQueue] = useState<QueuedSend[]>(() => readCache<QueuedSend[]>(`gqueue:${id}`) ?? [])
+  useEffect(() => writeCache(`gqueue:${id}`, queue), [id, queue])
+  // A send from an earlier visit that fails while this one is open lands here.
+  useEffect(
+    () =>
+      onLateSend<FailedSend | QueuedSend>(`group:${id}`, (l) => {
+        if (l.kind === 'failed') setFailedLocal((f) => [...f, l.item as FailedSend])
+        else setQueue((q) => [l.item as QueuedSend, ...q])
+      }),
+    [id],
+  )
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  // "Starting" lasts 8 seconds from the newest send: one timer, so an earlier send's timer
+  // cannot end a later one's fast polling early.
+  const startingTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const closed = useRef(false)
+  const armStarting = useCallback(() => {
+    // A send that settles after the screen closed starts no timer.
+    if (closed.current) return
+    setStarting(true)
+    if (startingTimer.current) clearTimeout(startingTimer.current)
+    startingTimer.current = setTimeout(() => setStarting(false), 8_000)
+  }, [])
+  useEffect(() => {
+    closed.current = false
+    return () => {
+      closed.current = true
+      if (startingTimer.current) clearTimeout(startingTimer.current)
+    }
+  }, [])
+  // A poll that started before a send finished would bring back the screen as it was before it.
+  const loadSeq = useRef(0)
+  const freshFrom = useRef(0)
+  // The saved copy of a chat never says whether the bots are still answering, so queued
+  // messages wait for one real answer from the server before they go.
+  const [polled, setPolled] = useState(false)
+  const savedBody = useRef<GroupTranscript | null>(null)
+  // The group and conversation whose interrupted sends were last looked for.
+  const journalChecked = useRef('')
+  const load = useCallback(async () => {
+    const seq = ++loadSeq.current
+    try {
+      const r = await api.groupMessages(id)
+      if (seq < freshFrom.current) return
+      freshFrom.current = seq
+      setData(r)
+      // An unchanged poll hands back the same object (src/api.ts): already saved.
+      if (savedBody.current !== r) {
+        writeCache(`group:${id}`, { ...r, turn: null, messages: r.messages.slice(-200) })
+        savedBody.current = r
+      }
+      // A line sent before leaving and coming back: off the "sending" list once its server copy is here.
+      // Only an open screen clears it: a closed one's data is never drawn, so the open one would lose the line.
+      if (mounted.current) pruneLanded<Outgoing>(flightKey, (o) => r.messages.some((m) => isMine(m) && (o.attachmentName ? m.attachmentName === o.attachmentName : m.content === o.content) && !o.knownIds.has(m.id)))
+      // Failed sends, and sends the app was closed on last time (src/sendJournal.ts), against what the server has:
+      // one that landed after all loses its Retry (it would send a second copy); one the server never got shows as not sent.
+      if (mounted.current) {
+        let back: FailedSend[] = []
+        const scope = `${id} ${r.conversationId ?? ''}`
+        if (journalChecked.current !== scope) {
+          const took = journalLeftovers<FailedSend & { conv?: string }>(`group:${id}`, (item) => !item.conv || item.conv === r.conversationId)
+          if (!took.waiting) journalChecked.current = scope
+          back = took.left.map((e) => e.item)
+        }
+        // A text line's server copy has the same words and no file (a file's caption is not it).
+        const mine = r.messages.filter((m) => isMine(m) && !m.attachmentName)
+        setFailedLocal((f) => stillUnsent(back.length ? [...f, ...back.filter((item) => !f.some((x) => x.id === item.id))] : f, mine, (item, m) => m.content.trim() === item.content.trim()))
+      }
+      setError(null)
+      setPolled(true)
+      if (r.turn?.running) setStarting(false)
+    } catch (e) {
+      // A newer load already answered: this failure is old news, and says nothing to the poller.
+      if (seq < freshFrom.current) return undefined
+      if (!(e instanceof ApiError && e.status === 401)) setError(errorMessage(e))
+      // Told to the poller, which then asks less often until an answer comes (src/retry.ts).
+      return false
+    }
+    return true
+  }, [api, id])
+
+  // In the background an idle group waits for the app to come back; one at work keeps going.
+  useFocusPolling(load, () => (running || waking || offlineStarting ? FAST_MS : SLOW_MS), () => !running && !waking && !offlineStarting && !sending && !queue.length)
+
+  const wakeAll = async () => {
+    if (waking) return
+    setWaking(true)
+    setWakeError(null)
+    // Sub-bots share their bot's container: wake each bot once.
+    const keys = [...new Map(offline.map((m) => [m.key.split(':').slice(0, 2).join(':'), m.key])).values()]
+    const results = await Promise.allSettled(keys.map((k) => api.wakeChat(k)))
+    const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
+    if (failed && !(failed.reason instanceof ApiError && failed.reason.status === 401)) {
+      const msg = errorMessage(failed.reason)
+      setWakeError(keys.length > 1 ? msg.replace('this bot', 'these bots') : msg)
+    }
+    setWaking(false)
+    void load()
+  }
+  useFocusEffect(useCallback(() => setViewing({ type: 'group', groupId: id }), [id]))
+  // Only a visible transcript can advance the account's read position.
+  const windowFocused = useConversationWindowFocus()
+  const newestAt = (data?.messages ?? []).reduce<string | null>((max, m) => (!max || Date.parse(m.createdAt) > Date.parse(max) ? m.createdAt : max), null)
+  useFocusEffect(
+    useCallback(() => {
+      if (!windowFocused || data?.group.id !== id) return
+      if (data.group.kind === 'group') {
+        if (newestAt) recordGroupRead(id, newestAt, api.setGroupRead)
+        else retryGroupRead(id, api.setGroupRead)
+      } else if (newestAt) markGroupSeen(id, newestAt)
+    }, [id, newestAt, windowFocused, data, api]),
+  )
+
+  // Held until it settles, even if the screen closes meanwhile (no update restart mid-send).
+  const sendText = (...args: Parameters<typeof sendTextNow>) => withUpdateHold(() => sendTextNow(...args))
+  /** A queued message that did not go: back to the front, either to wait (bots busy) or to retry. */
+  const requeue = (item: QueuedSend, e: unknown, text?: string) => {
+    const busy = e instanceof ApiError && e.status === 409
+    if (busy) {
+      // Someone else's turn is running: wait for it, polling fast, instead of trying again at once.
+      armStarting()
+    }
+    const back = { ...item, failed: busy ? undefined : (text ?? errorMessage(e)) }
+    if (mounted.current) setQueue((q) => [back, ...q])
+    else lateQueue(back)
+  }
+  /** Back into the queue after this screen closed: the chat if it is open again, else its saved copy. */
+  const lateQueue = (item: QueuedSend) => {
+    if (!deliverLateSend(`group:${id}`, { kind: 'queued', item })) {
+      writeCache(`gqueue:${id}`, [item, ...(readCache<QueuedSend[]>(`gqueue:${id}`) ?? [])])
+    }
+  }
+
+  // Translated here: inside sendTextNow `t` is the text being sent.
+  const unconfirmedText = t('group.unconfirmed')
+  // `sendId`: a retry or a queued line going out again keeps the id it had, so the server sends it once.
+  const sendTextNow = async (t: string, queued?: QueuedSend, sendId: string = queued?.sendId ?? newSendId()) => {
+    if (!t || sending) return
+    setSending(true)
+    const seen = new Set((data?.messages ?? []).map((m) => m.id))
+    // On screen at once, as in a 1:1 chat: the server's answer and the reload after it take a couple of seconds.
+    // Kept outside this screen, so leaving and coming back while it goes still shows it.
+    const line: Outgoing = { id: `local-${Date.now()}`, speakerKind: 'user', speakerMemberId: null, speakerName: 'You', content: t, status: 'pending', turnId: null, hop: 0, attachmentUrl: null, attachmentName: null, createdAt: new Date().toISOString(), localUri: '', knownIds: seen, sendId }
+    addInFlight(flightKey, line.id, line)
+    // Noted on the phone until it ends, so the app being closed on it does not lose it (src/sendJournal.ts).
+    // Only once the group's lines are known: without them an older line with the same words would pass for this one.
+    if (data) journalStart<FailedSend>(`group:${id}`, line.id, { ...line, localUri: undefined, knownIds: undefined, status: 'error', seen: [...seen], conv: conversationId ?? undefined } as unknown as FailedSend)
+    // Taken by the server: kept on the list (no longer holding the queue) until a load shows its copy.
+    let took = false
+    const landedHere = () => {
+      took = true
+      markLanded(flightKey, line.id)
+    }
+    const started = async (noBots = false) => {
+      // A line only to people: saved, and no bot answers, so no "replying" meanwhile.
+      if (!noBots) {
+        // The turn may finish before the next poll sees it running.
+        armStarting()
+      }
+      setError(null)
+      await load()
+    }
+    const fail = (msg: string) => {
+      const now = new Date().toISOString()
+      const failed: FailedSend = { id: `local-${Date.now()}`, speakerKind: 'user', speakerMemberId: null, speakerName: 'You', content: t, status: 'error', turnId: null, hop: 0, attachmentUrl: null, attachmentName: null, createdAt: now, seen: [...seen], sendId }
+      // Settled after the chat was closed: straight into the saved copy.
+      if (!mounted.current) {
+        if (!deliverLateSend(`group:${id}`, { kind: 'failed', item: failed })) {
+          writeCache(`gfailed:${id}`, [...(readCache<FailedSend[]>(`gfailed:${id}`) ?? []), failed])
+        }
+        return
+      }
+      setFailedLocal((f) => [...f, failed])
+      setError(msg)
+    }
+    try {
+      const r = await api.sendGroup(id, t, sendId)
+      if (r.replayed) {
+        // Sent before (its answer was lost): the line is already in the group, so no second bubble for it.
+        took = true
+        removeInFlight(flightKey, line.id)
+        await load()
+        return
+      }
+      landedHere()
+      // Waiting on the server (the bots are busy): no new "replying" from this line yet.
+      await started(r.noBots === true || r.queued === true)
+    } catch (e) {
+      if (queued && !(e instanceof ApiError && e.status === 0)) {
+        requeue({ ...queued, sendId }, e)
+        return
+      }
+      // Busy after all (a server without the waiting line, or a New chat being set up): it waits
+      // here and goes when the bots finish, as before.
+      if (!queued && e instanceof ApiError && e.status === 409 && mounted.current) {
+        setQueue((q) => [...q, { ...queuedItem(`local-q-${Date.now()}`, t, []), sendId }])
+        return
+      }
+      // No answer at all may still mean the turn started; look before offering a resend.
+      if (e instanceof ApiError && e.status === 0) {
+        const landed = await api
+          .groupMessages(id)
+          .then((r) => r.messages.some((m) => isMine(m) && m.content === t && !seen.has(m.id)))
+          .catch(() => null)
+        if (landed) {
+          landedHere()
+          await started()
+          return
+        }
+        const msg = landed === null ? unconfirmedText : errorMessage(e)
+        // A queued message keeps its place (and holds back the ones after it) until retried or cancelled.
+        if (queued) requeue({ ...queued, sendId }, e, msg)
+        else fail(msg)
+        return
+      }
+      fail(errorMessage(e))
+    } finally {
+      if (!took) removeInFlight(flightKey, line.id)
+      journalEnd(`group:${id}`, line.id)
+      setSending(false)
+    }
+  }
+
+  // Photos or files wait above the composer until Send, like the 1:1 chat.
+  const [pending, setPending] = useState<PickedFile[]>([])
+  // The files being uploaded, shown at once; and files sent from here, by turn and name, drawn from the phone's copy.
+  const flights = useInFlight<Flight<Outgoing>>(flightKey)
+  // The same array until a send starts, lands or ends: a new one on every draw rebuilt the
+  // whole message list on each letter typed.
+  const flightsMark = [...flights].map(([k, o]) => `${k}${o.landed ? '+' : ''}`).join(' ')
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const outgoing = useMemo(() => [...flights.values()], [flights, flightsMark])
+  // Still on their way (landed ones are only waiting to be shown from the server).
+  const goingOut = outgoing.filter((o) => !o.landed).length
+  const sentTurnFiles = useRef(new Map<string, string>())
+  const turnFileKey = (turnId: string, name: string) => `${turnId}\n${name}`
+  // One send is one upload, capped as a whole (100 MB): files past that wait for the next send.
+  // Read and written here at once, so files picked while a paste lands are measured against both.
+  const pendingNow = useRef<PickedFile[]>([])
+  useEffect(() => {
+    pendingNow.current = pending
+  }, [pending])
+  // Files left out of a send, on the Mac: kept apart from `error`, which every poll clears.
+  const [notice, setNotice] = useState<string | null>(null)
+  const stage = (files: PickedFile[]) => {
+    setNotice(null)
+    const { fits, left } = fitTotal(pendingNow.current, files)
+    const next = addFiles(pendingNow.current, fits)
+    pendingNow.current = next
+    setPending(next)
+    if (!left.length) return
+    // Named, so the person knows which to send next. An Alert shows nothing in the Mac app.
+    const title = t('chat.sendLimit', { limit: limitMb(MAX_FILE_BYTES) })
+    const names = left.map((f) => f.name).join('\n')
+    if (Platform.OS === 'web') setNotice(`${title}\n${names}`)
+    else Alert.alert(title, names)
+  }
+  const pickAttachment = async (kind: 'photo' | 'camera' | 'file') => {
+    const room = MAX_FILES_PER_MESSAGE - pending.length
+    if (room <= 0) {
+      toast(t('chat.maxFiles', { n: MAX_FILES_PER_MESSAGE }))
+      return
+    }
+    const r = await pickFiles(kind, room)
+    if (!r.ok) {
+      // The camera came back with nothing (closed, or it failed on its own): say so, not silence.
+      if (r.reason === 'cancelled' && kind === 'camera') toast(t('chat.noPhoto'))
+      else {
+        const msg = pickFailureText(kind, r.reason)
+        if (msg) setError(msg)
+      }
+      return
+    }
+    if (r.tooLarge.length) Alert.alert(t('chat.fileTooLarge'), r.tooLarge.map((f) => tooLargeMessage(f)).join('\n'))
+    if (r.files.length) stage(r.files)
+  }
+  const [attachOpen, setAttachOpen] = useState(false)
+  const attach = async () => {
+    await clip.recheck()
+    setAttachOpen(true)
+  }
+
+  // Held until it settles, even if the screen closes meanwhile (no update restart mid-send).
+  const sendFile = (...args: Parameters<typeof sendFileNow>) => withUpdateHold(() => sendFileNow(...args))
+  const sendFileNow = async (files: PickedFile[], caption: string, queued?: QueuedSend) => {
+    // The notice is about the draft: a queued send from earlier leaves it.
+    if (!queued) setNotice(null)
+    setSending(true)
+    // A queued file leaves whatever is being typed now alone.
+    if (!queued) {
+      setPending([])
+      setText('')
+    }
+    // On screen at once, from the phone's copy, while they upload: one line each, the text on the last.
+    const now = Date.now()
+    const knownIds = new Set((data?.messages ?? []).map((m) => m.id))
+    const lines: Outgoing[] = files.map((file, i) => ({
+        id: `local-${now}-${i}`,
+        speakerKind: 'user',
+        speakerMemberId: null,
+        speakerName: 'You',
+        content: (i === files.length - 1 && caption) || file.name.slice(0, 255),
+        status: 'pending',
+        turnId: null,
+        hop: 0,
+        attachmentUrl: null,
+        attachmentName: file.name.slice(0, 255),
+        createdAt: new Date(now + i).toISOString(),
+        localUri: file.uri,
+        knownIds,
+      }))
+    for (const l of lines) addInFlight(flightKey, l.id, l)
+    let took = false
+    try {
+      const r = await api.sendGroupFiles(id, files, caption)
+      took = true
+      for (const l of lines) markLanded(flightKey, l.id)
+      if (r.turnId) for (const file of files) sentTurnFiles.current.set(turnFileKey(r.turnId, file.name.slice(0, 255)), file.uri)
+      freshFrom.current = loadSeq.current + 1
+      armStarting()
+      setError(null)
+      await load()
+    } catch (e) {
+      if (queued) {
+        requeue(queued, e)
+        return
+      }
+      const msg = e instanceof ApiError && e.status === 0 ? t('group.noConnectionFile') : errorMessage(e)
+      // The chat was closed meanwhile, so there is no composer to put them back in: they
+      // wait in the chat's queue with a retry instead of being lost.
+      if (!mounted.current) {
+        lateQueue({ ...queuedItem(`local-q-${Date.now()}`, caption, files), failed: msg })
+        return
+      }
+      // Nothing is lost: the files and the message go back into the composer.
+      setPending(files)
+      setText((cur) => cur || caption)
+      if (!(e instanceof ApiError && e.status === 401)) setError(msg)
+    } finally {
+      if (!took) for (const l of lines) removeInFlight(flightKey, l.id)
+      setSending(false)
+    }
+  }
+
+  const clip = useClipboardImage(pending.length < MAX_FILES_PER_MESSAGE)
+  const takePasted = (r: PasteResult) => {
+    if (r.ok) stage([r.file])
+    else if (r.reason === 'too_large') Alert.alert(t('chat.imageTooLarge'), t('chat.imageTooLargeBody'))
+    else setError(t('chat.pasteFailed'))
+  }
+  const pasteImage = async () => takePasted(await pasteImageFile())
+  // A picture pasted with the phone's own Paste goes in as the attachment, like a picked photo.
+  usePastedPicture(takePasted)
+  // The Mac app: Cmd+V of a picture, or files dragged onto the window.
+  useWebFileIntake((files) => {
+    // Alert shows nothing in the Mac app, so a file over the limit is named in the error bar.
+    const big = files.filter((f) => (f.size ?? 0) > MAX_FILE_BYTES)
+    if (big.length) setError(big.map((f) => tooLargeMessage(f)).join('\n'))
+    const ok = files.filter((f) => !big.includes(f))
+    if (ok.length) stage(ok)
+  })
+
+  // Unsent work here keeps an update restart from discarding it.
+  const unsaved = text.trim().length > 0 || pending.length > 0 || sending || queue.length > 0
+  useEffect(() => {
+    setUpdateHold(`group:${id}`, unsaved)
+    return () => setUpdateHold(`group:${id}`, false)
+  }, [id, unsaved])
+
+  // Replying to a message, as in Telegram. A bot's message is quoted under its @handle, so
+  // the reply goes to that bot unless another one is named.
+  const [replyTo, setReplyTo] = useState<ReplyTarget | null>(null)
+  const replyFor = (message: GroupMessage) => setReplyTo(groupQuoteTarget(message))
+
+  // A message waiting its turn. Several files show as one line (the first picture, the text or a count).
+  const queuedItem = (itemId: string, caption: string, files: PickedFile[], at = Date.now()): QueuedSend => ({
+    id: itemId,
+    speakerKind: 'user',
+    speakerMemberId: null,
+    speakerName: 'You',
+    content: caption || (files.length > 1 ? tn('chat.nFiles', files.length) : files[0]?.name.slice(0, 255) || ''),
+    status: 'pending',
+    turnId: null,
+    hop: 0,
+    attachmentUrl: null,
+    attachmentName: files.length ? files[0].name.slice(0, 255) : null,
+    createdAt: new Date(at).toISOString(),
+    ...(files.length ? { files, caption, localUri: files[0].uri } : {}),
+  })
+
+  const send = () => {
+    const typed = text.trim()
+    const quoted = (body: string) => (replyTo ? withReply(replyTo, body) : body)
+    if (!pending.length && !typed) return
+    // The group takes one message at a time: while the bots answer (or one is sending),
+    // the message waits its turn instead of the Send button turning into Stop.
+    // A line still going from an earlier visit to this chat counts as sending too.
+    // Only the bots are busy and it is text: the server keeps it and starts it when they finish,
+    // so it goes even if the phone is locked or the app closed meanwhile.
+    if (running && !pending.length && !sending && goingOut === 0 && !resetting && !continuing && queue.length === 0) {
+      setText('')
+      setReplyTo(null)
+      void sendText(quoted(typed))
+      return
+    }
+    if (sending || goingOut > 0 || running || resetting || continuing || queue.length > 0) {
+      setQueue((q) => [...q, queuedItem(`local-q-${Date.now()}`, quoted(typed), pending)])
+      setPending([])
+      setText('')
+      setReplyTo(null)
+      return
+    }
+    if (pending.length) {
+      void sendFile(pending, quoted(typed))
+      setReplyTo(null)
+      return
+    }
+    setText('')
+    setReplyTo(null)
+    void sendText(quoted(typed))
+  }
+
+  // Sent here from the share screen: each file is its own message, the text goes with the
+  // last (or alone), so the bots read the request having seen every file.
+  useEffect(() => {
+    const d = takeDelivery(`group:${id}`)
+    if (!d) return
+    const now = Date.now()
+    // Up to 10 files and 100 MB go in one turn; more are split, the text going with the last batch.
+    const batches = batchFiles(d.files, MAX_FILES_PER_MESSAGE)
+    const items = batches.length
+      ? batches.map((files, i) => queuedItem(`local-q-${now}-${i}`, i === batches.length - 1 ? d.text : '', files, now + i))
+      : [queuedItem(`local-q-${now}-0`, d.text, [], now)]
+    setQueue((q) => [...q, ...items])
+  }, [id])
+
+  // The next queued message goes once the bots are done.
+  // A message that failed stays first, with a retry, and holds the rest back so the order stays.
+  useEffect(() => {
+    if (!polled || sending || goingOut > 0 || running || resetting || continuing || queue.length === 0 || queue[0].failed) return
+    const [next, ...rest] = queue
+    setQueue(rest)
+    const files = queuedFiles(next)
+    if (files.length) void sendFile(files, next.caption ?? (next.content === next.attachmentName ? '' : next.content), next)
+    else void sendText(next.content, next)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [polled, sending, goingOut, running, resetting, continuing, queue])
+
+  /** Take back a line waiting on the server; it may have just started (then it stays). */
+  const cancelServerQueued = async (messageId: string) => {
+    try {
+      await api.cancelQueuedGroupLine(id, messageId)
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 404)) toast(errorMessage(e))
+    }
+    await load()
+  }
+
+  /** Withdraw (撤回) my own message, after a confirm: it leaves the chat for everyone. */
+  const withdraw = (messageId: string) =>
+    Alert.alert(t('chat.withdrawTitle'), t('chat.withdrawBody'), [
+      { text: t('common.cancel'), style: 'cancel' },
+      {
+        text: t('chat.withdraw'),
+        style: 'destructive',
+        onPress: () =>
+          void (async () => {
+            try {
+              await api.withdrawGroupLine(id, messageId)
+              // A poll that started before this would bring the line back: only newer ones count.
+              freshFrom.current = loadSeq.current + 1
+              // Off the saved copy too (read straight from it, so this holds even if the screen
+              // has closed), so it cannot come back when the chat opens offline.
+              const saved = readCache<GroupTranscript>(`group:${id}`)
+              if (saved) writeCache(`group:${id}`, { ...saved, messages: saved.messages.filter((m) => m.id !== messageId) })
+              setData((d) => (d ? { ...d, messages: d.messages.filter((m) => m.id !== messageId) } : d))
+              toast(t('chat.withdrawn'))
+            } catch (e) {
+              toast(errorMessage(e))
+            }
+            await load()
+          })(),
+      },
+    ])
+
+  const retry = (m: FailedSend) => {
+    // Said, not ignored: a tap that does nothing reads as a broken button.
+    if (sending || goingOut > 0 || running) return toast(t('group.retryBusy'))
+    setFailedLocal((f) => f.filter((x) => x.id !== m.id))
+    void sendText(m.content, undefined, m.sendId)
+  }
+
+  const stop = async () => {
+    try {
+      await api.stopGroup(id)
+      setStarting(false)
+      await load()
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
+
+  // "New chat" in the header: the bots start afresh and the screen clears. Earlier lines stay stored.
+  // Opened while a "New chat" from an earlier visit is still out: hold loads and sends until it settles.
+  useEffect(() => {
+    const pending = pendingResets.get(id)
+    if (!pending) return
+    freshFrom.current = Number.MAX_SAFE_INTEGER
+    let gone = false
+    void pending.then(() => {
+      if (gone) return
+      // If it failed, the earlier screen put the conversation back in the saved copies: take them.
+      const saved = readCache<GroupTranscript>(`group:${id}`)
+      if (saved) setData(saved)
+      setFailedLocal(readCache<FailedSend[]>(`gfailed:${id}`) ?? [])
+      freshFrom.current = loadSeq.current + 1
+      setResetting(false)
+      void load()
+    })
+    return () => {
+      gone = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id])
+  const newSession = async () => {
+    if (resetting || !data) return
+    const before = { data, failedLocal }
+    // The previous card belongs to the old conversation until the next transcript arrives.
+    const cleared = { ...data, conversationId: null, messages: [], previous: null, turn: null }
+    // Clear at once and ask the server behind it: the round trip takes seconds on a slow line.
+    // No load may land meanwhile (it would bring the old lines back for a moment).
+    setSearchScope(null)
+    setResetting(true)
+    freshFrom.current = Number.MAX_SAFE_INTEGER
+    setData(cleared)
+    setFailedLocal([])
+    setReplyTo(null)
+    // The saved copy too, now: reopening the group while the request is out must not show the old lines.
+    writeCache(`group:${id}`, cleared)
+    const asked = api.newGroupSession(id).then(() => undefined)
+    // Known beyond this screen: leaving and coming back before the answer still waits for it.
+    pendingResets.set(id, asked.catch(() => undefined))
+    try {
+      await asked
+      toast(t('sessions.newStarted'))
+    } catch (e) {
+      // It did not happen: put the conversation back, on the phone's saved copy as well
+      // (the screen may be closed by now, and its own saving no longer runs).
+      writeCache(`group:${id}`, { ...before.data, turn: null, messages: before.data.messages.slice(-200) })
+      writeCache(`gfailed:${id}`, before.failedLocal)
+      setData(before.data)
+      setFailedLocal(before.failedLocal)
+      setError(errorMessage(e))
+    } finally {
+      pendingResets.delete(id)
+      freshFrom.current = loadSeq.current + 1
+      setResetting(false)
+      void load()
+    }
+  }
+  /** Continue an earlier conversation here: its lines come back and the bots carry on from it. */
+  const continueConversation = async (conversationId: string) => {
+    // Not while a line is on its way or waiting: it would land in the conversation being left.
+    if (continuing || resetting || running || sending || queue.length > 0 || goingOut > 0) {
+      if (!continuing && !resetting) toast(t('conv.busy'))
+      return
+    }
+    setSearchScope(null)
+    setContinuing(true)
+    try {
+      await api.continueGroupConversation(id, conversationId)
+      // A load that started before this must not land after it with the other conversation.
+      freshFrom.current = loadSeq.current + 1
+      await load()
+      toast(t('conv.continued'))
+    } catch (e) {
+      toast(errorMessage(e))
+    } finally {
+      setContinuing(false)
+    }
+  }
+  // Not while the bots are answering or a message is on its way or waiting: it would land in the wrong chat.
+  // Invited into someone else's group: talk and mention, nothing that changes the owner's bots or group.
+  const guest = data?.group.role === 'member'
+  // A friends' one-to-one chat: no bots, no group controls; read-only once no longer friends.
+  const friendHint = !data && fId && fName ? { userId: fId, name: fName, handle: fHandle ?? '', canWrite: true } : null
+  const direct = data ? data.group.kind === 'direct' : !!friendHint
+  // Opened by id alone (a push, a link) and not loaded yet: it may be a friend chat, so no
+  // group name or group buttons until we know.
+  const unknownKind = !data && !friendHint
+  const profile = data?.group.friend
+  const friend = profile ? { ...profile, name: profile.nickname ?? profile.name } : friendHint
+  const [friendMenu, setFriendMenu] = useState<'main' | 'groups' | 'remove' | 'rename' | null>(null)
+  const [ownGroups, setOwnGroups] = useState<{ id: string; name: string }[]>([])
+  const [savingNickname, setSavingNickname] = useState(false)
+  const saveNickname = async (nickname: string | null) => {
+    if (!profile || pendingNicknames.has(id)) return
+    pendingNicknames.add(id)
+    setSavingNickname(true)
+    try {
+      const saved = await api.setFriendNickname(profile.userId, nickname)
+      freshFrom.current = loadSeq.current + 1
+      const updateTranscript = (prev: GroupTranscript | null) =>
+        prev?.group.friend?.userId === profile.userId && prev.group.friend.canWrite
+          ? { ...prev, group: { ...prev.group, friend: { ...prev.group.friend, nickname: saved.nickname } } }
+          : prev
+      // Persist the acknowledgement even if the user left the screen or the next poll is offline.
+      const cached = readCache<GroupTranscript>(`group:${id}`)
+      if (cached) writeCache(`group:${id}`, updateTranscript(cached))
+      const list = readCache<FriendsList>('friends')
+      if (list) {
+        const friends = list.friends.map((f) => f.userId === profile.userId && f.groupId === id && !f.former
+          ? { ...f, nickname: saved.nickname }
+          : f)
+        friends.sort((a, b) => (a.nickname ?? a.name).localeCompare(b.nickname ?? b.name))
+        writeCache('friends', { ...list, friends })
+      }
+      if (mounted.current) setData(updateTranscript)
+    } catch (e) {
+      if (mounted.current) toast(errorMessage(e))
+    } finally {
+      pendingNicknames.delete(id)
+      if (mounted.current) setSavingNickname(false)
+    }
+  }
+  const openFriendMenu = () => setFriendMenu('main')
+  const pickGroupFor = async () => {
+    try {
+      const r = await api.groups()
+      const mine = (r.groups ?? []).filter((g) => g.role !== 'member')
+      if (!mine.length) {
+        toast(t('friends.noOwnGroups'))
+        return
+      }
+      setOwnGroups(mine.map((g) => ({ id: g.id, name: g.name })))
+      setFriendMenu('groups')
+    } catch (e) {
+      toast(errorMessage(e))
+    }
+  }
+  const addToGroup = async (g: { id: string; name: string }) => {
+    if (!friend) return
+    try {
+      const r = await api.addFriendToGroup(g.id, friend.userId)
+      toast(r.alreadyIn ? t('friends.alreadyInGroup', { name: friend.name, group: g.name }) : t('friends.addedToGroup', { name: friend.name, group: g.name }))
+    } catch (e) {
+      toast(e instanceof ApiError && e.code === 'group_full' ? t('join.full') : errorMessage(e))
+    }
+  }
+  // Confirmed in a sheet rather than Alert.alert, whose buttons do nothing on the web build (Mac app).
+  const removeFriend = () => setFriendMenu('remove')
+  const removeOptions: SheetOption[] = friend
+    ? [
+        {
+          label: t('friends.remove'),
+          icon: 'person-remove-outline',
+          danger: true,
+          onPress: () =>
+            void api
+              .removeFriend(friend.userId)
+              .then(() => load())
+              .catch((e) => toast(errorMessage(e))),
+        },
+      ]
+    : []
+  const friendOptions: SheetOption[] = friend
+    ? friend.canWrite
+      ? [
+          ...(profile?.nickname !== undefined && !savingNickname && !pendingNicknames.has(id) ? [{ label: t('friends.rename'), icon: 'pencil-outline' as const, onPress: () => setFriendMenu('rename') }] : []),
+          { label: t('friends.addToGroup'), icon: 'people-outline', onPress: () => void pickGroupFor() },
+          { label: t('friends.remove'), icon: 'person-remove-outline', danger: true, onPress: removeFriend },
+        ]
+      : [{ label: t('friends.addAgain'), icon: 'person-add-outline', onPress: () => router.push({ pathname: '/friend', params: { id: friend.handle } }) }]
+    : []
+  const previous = data?.previous ?? null
+  const openConversations = () => router.push({ pathname: '/group-conversations/[id]', params: { id } })
+  // Lines of mine not yet saved. A running turn is not one: the server refuses Continue then (409),
+  // and this screen stops polling when covered, so its own view of that would go stale.
+  const sendsBusy = sending || queue.length > 0 || goingOut > 0
+  useEffect(() => {
+    setGroupSendsBusy(id, sendsBusy)
+  }, [id, sendsBusy])
+  // Lines still waiting when the screen closes are kept and sent later: still busy then.
+  useEffect(() => () => setGroupSendsBusy(id, (readCache<unknown[]>(`gqueue:${id}`) ?? []).length > 0), [id])
+  const newSessionOff = resetting || running || sending || queue.length > 0 || goingOut > 0 || !data || data.messages.length === 0
+
+  const members = data?.group.members ?? []
+  const memberById = useMemo(() => new Map(members.map((m) => [m.id, m])), [members])
+  // Reminders to confirm and to-dos, under the line that made them.
+  const checksByMessage = useMemo(() => {
+    const out = new Map<string, GroupCheck[]>()
+    for (const c of data?.checks ?? []) {
+      if (!c.messageId) continue
+      out.set(c.messageId, [...(out.get(c.messageId) ?? []), c])
+    }
+    return out
+  }, [data?.checks])
+  // A bot asked another that had already answered twice this round: say so under the last line,
+  // or the request in the chat looks ignored.
+  const dropped = useMemo(() => {
+    const last = data?.lastTurn
+    const names = last?.droppedHandoffs ?? []
+    const newest = data?.messages?.filter((m) => m.status !== 'queued').at(-1) ?? null
+    if (!newest || newest.turnId !== last?.turnId) return null
+    // The 2-hour limit: the bot answering then finished, and no new hand-off started.
+    if (last?.timedOut) return t('group.timedOut')
+    if (!names.length) return null
+    return t('group.droppedHandoff', { names: names.join(', ') })
+  }, [data?.lastTurn, data?.messages])
+  // Open tasks, pinned under the header so they do not scroll away with the chat.
+  const pinned = useMemo(() => pinnedTasks(data?.checks ?? []), [data?.checks])
+  const toggleCheck = useCallback(
+    async (c: GroupCheck, done: boolean) => {
+      try {
+        await api.setGroupCheck(id, c.id, done)
+        await load()
+      } catch (e) {
+        toast(errorMessage(e))
+      }
+    },
+    [api, id, load],
+  )
+  // The bot tapped above one of its messages: its menu is open.
+  const [menuMember, setMenuMember] = useState<GroupMember | null>(null)
+  // A bot that stayed silent, or was stopped before it wrote anything, is stored
+  // as a 'silent' line with no text. Drawing it gave an empty bubble (real phone, 2026-10-31).
+  const reversed = useMemo(
+    () =>
+      [
+        ...(data?.messages ?? []),
+        ...failedLocal,
+        // Until the server's copy shows up (it can land before the upload's answer does).
+        ...outgoing.filter((o) => !(data?.messages ?? []).some((m) => isMine(m) && (o.attachmentName ? m.attachmentName === o.attachmentName : m.content === o.content) && !o.knownIds.has(m.id))),
+      ]
+        // Lines waiting on the server for the bots go last, under the answers still coming.
+        .sort((a, b) => Number(a.status === 'queued') - Number(b.status === 'queued') || a.createdAt.localeCompare(b.createdAt))
+        .filter((m) => !(m.status === 'silent' && !m.content.trim() && !m.attachmentUrl))
+        .concat(queue)
+        .reverse(),
+    [data, failedLocal, outgoing, queue],
+  )
+  const replyViewport = useVisibleReplies()
+  const replyLinks = useMemo(() => groupReplyLinks(data?.messages ?? []), [data?.messages])
+  const list = useRef<FlatList<GroupMessage>>(null)
+  const [destination, setDestination] = useState<string | null>(null)
+  const jumpTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const highlightTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const retryJump = useRef<(() => void) | null>(null)
+  useEffect(() => () => {
+    clearTimeout(jumpTimer.current)
+    clearTimeout(highlightTimer.current)
+    retryJump.current = null
+  }, [id])
+  const jumpTo = (messageId: string) => {
+    clearTimeout(jumpTimer.current)
+    clearTimeout(highlightTimer.current)
+    const index = reversed.findIndex(message => message.id === messageId)
+    if (index < 0) return
+    setDestination(messageId)
+    highlightTimer.current = setTimeout(() => setDestination(null), 1800)
+    const reveal = (attempt: number) => {
+      retryJump.current = null
+      if (Platform.OS === 'web') {
+        const node = document.getElementById(`group-message-${id}-${messageId}`)
+        if (node) {
+          node.focus({ preventScroll: true })
+          const anchor = node.querySelector('[role="heading"], h1, h2, h3') ?? document.getElementById(`group-anchor-${id}-${messageId}`) ?? node
+          anchor.scrollIntoView({ block: 'center', inline: 'nearest' })
+          return
+        }
+      }
+      if (attempt < 3) retryJump.current = () => reveal(attempt + 1)
+      list.current?.scrollToIndex({ index, animated: false, viewPosition: 1 })
+      if (Platform.OS === 'web' && retryJump.current) jumpTimer.current = setTimeout(retryJump.current, 140)
+    }
+    reveal(0)
+  }
+  // The chat's pictures swipe through in reading order: message ids oldest first.
+  const galleryIds = useMemo(() => reversed.map((m) => m.id).reverse(), [reversed])
+  const frontDoor = data?.group.frontDoor
+  const speaking = data?.turn?.speaking ?? frontDoor ?? t('groups.aBot')
+  const now = useNow(running ? 1_000 : 60_000)
+  // How long the bots have been at it, so a slow answer reads as work, not a hang.
+  const turnStart = useRef<number | null>(null)
+  const serverStart = data?.turn?.startedAt ? Date.parse(data.turn.startedAt) : NaN
+  if (running && Number.isFinite(serverStart)) turnStart.current = serverStart
+  else if (running && turnStart.current === null) turnStart.current = Date.now()
+  if (!running) turnStart.current = null
+  const elapsed = turnStart.current === null ? 0 : Math.max(0, Math.floor((now.getTime() - turnStart.current) / 1000))
+  const progress =
+    elapsed >= 15
+      ? t('group.replyingTime', { name: speaking, time: `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}` })
+      : t('group.replying', { name: speaking })
+  // What the bot being asked is doing right now (searching, reading a page…), as in a 1:1 chat.
+  const steps = (running && data?.turn?.steps) || NO_STEPS
+  const nowDoing = steps.filter((s) => !s.done).at(-1)
+  // The other people in a shared group can be @mentioned too: that line goes to them (and is
+  // pushed to them), and no bot answers it unless a bot is mentioned as well.
+  const people = data?.group.people
+  const mentionNames = useMemo(
+    () => [
+      ...members.map((m) => ({
+        name: m.name,
+        letter: m.avatarLetter,
+        color: m.color,
+        note: m.role === 'front_door' && members.length > 1 ? t('groupInfo.lead') : m.job ? (m.job.length > 28 ? `${m.job.slice(0, 27)}…` : m.job) : null,
+      })),
+      ...(people ?? [])
+        .filter((x) => !x.me && !members.some((m) => m.name === x.name))
+        .map((x) => ({ name: x.name, letter: x.name.slice(0, 1).toUpperCase(), color: '#db2777', note: t('group.mentionPerson') })),
+    ],
+    [members, people],
+  )
+  const textColor = useTextColor()
+  const lead = members.find((m) => m.role === 'front_door') ?? null
+  const desktopSplit = useDesktopSplit()
+  const exportTitle = friend?.name ?? data?.group.name ?? t('group.fallbackName')
+  const exportLines = useMemo(
+    () => groupConversationLines(data?.group.id === id ? data.messages : []),
+    [data, id],
+  )
+
+  // The message list, built once per change in what it shows, not on every letter typed in the
+  // composer (see the same in app/chat/[key].tsx). Handlers are read through `live` when pressed.
+  const live = useRef({ jumpTo, retry, replyFor, cancelServerQueued, withdraw, toggleCheck, openConversations })
+  live.current = { jumpTo, retry, replyFor, cancelServerQueued, withdraw, toggleCheck, openConversations }
+  const clock24 = use24HourClock()
+  const groupName = data?.group.name
+  const messageList = useMemo(
+    () => (
+    <FlatList
+      ref={list}
+      onScrollToIndexFailed={({ index, averageItemLength }) => {
+        list.current?.scrollToOffset({ offset: averageItemLength * index, animated: false })
+        if (Platform.OS !== 'web' && retryJump.current) jumpTimer.current = setTimeout(retryJump.current, 140)
+      }}
+      keyboardShouldPersistTaps="handled"
+      inverted
+      viewabilityConfig={replyViewport.config}
+      onViewableItemsChanged={replyViewport.changed}
+      data={reversed}
+      keyExtractor={(m) => m.id}
+      contentContainerStyle={{ paddingHorizontal: 8, paddingTop: 8, paddingBottom: 14 }}
+      // Inverted: the footer sits above the oldest line, where the earlier conversation was.
+      ListFooterComponent={
+        previous ? (
+          <Pressable onPress={() => live.current.openConversations()} accessibilityRole="button" style={[styles.prevLink, { backgroundColor: p.card, borderColor: p.border }]}>
+            <Text style={{ color: p.primary, fontSize: 13 }}>{tn('conv.earlier', previous.count)} ›</Text>
+          </Pressable>
+        ) : undefined
+      }
+      ListHeaderComponent={
+        !running && dropped ? (
+          <Text style={{ color: p.secondary, fontSize: 12.5, marginTop: 8, marginHorizontal: 12, textAlign: 'center' }}>{dropped}</Text>
+        ) : running ? (
+          <View style={{ marginTop: 8, marginLeft: 4 }}>
+            <Text style={{ color: p.secondary, fontSize: 13 }}>{progress}</Text>
+            {steps.length ? (
+              <View style={[styles.steps, { backgroundColor: p.botBubble, borderColor: p.border }]}>
+                <WorkSteps steps={steps} spaced={false} />
+              </View>
+            ) : null}
+            {elapsed >= 60 && members.length > 1 ? (
+              <Text style={{ color: p.secondary, fontSize: 12, marginTop: steps.length ? 8 : 2 }}>{t('group.together')}</Text>
+            ) : null}
+          </View>
+        ) : undefined
+      }
+      renderItem={({ item, index }) => {
+        // With two people in a group, a person's line is only "mine" when I wrote it.
+        const mine = isMine(item)
+        const source = replyLinks.sourceOf.get(item.id)
+        const latest = replyLinks.latestFor.get(item.id)
+        const excerpt = latest && showReplyExcerpt(item.content, replyViewport.visible.has(latest.id))
+        const m = item.speakerMemberId ? memberById.get(item.speakerMemberId) : undefined
+        // Inverted list: the next index is the older message.
+        const older = reversed[index + 1]
+        const newDay = !older || dayKey(older.createdAt) !== dayKey(item.createdAt)
+        // A run is one speaker: the person, or one member bot.
+        const edges = groupEdges(older, item, reversed[index - 1], (x) => (isMine(x) ? 'user' : x.speakerKind === 'user' ? `u:${x.senderUserId ?? x.speakerName}` : `m:${x.speakerMemberId ?? x.speakerName}`))
+        return (
+          <View style={{ marginTop: edges.first ? 5 : 2 }}>
+            {newDay ? <View style={{ marginBottom: 6 }}><DaySeparator label={dayLabel(item.createdAt, now)} /></View> : null}
+            {latest && excerpt && (
+              <ReplyContext author={latest.speakerName} time={(dayKey(latest.createdAt) !== dayKey(item.createdAt) ? dayLabel(latest.createdAt, now) + ' · ' : '') + clockTime(latest.createdAt)} content={latest.content} onOpen={() => live.current.jumpTo(latest.id)} />
+            )}
+            <View nativeID={`group-anchor-${id}-${item.id}`} />
+            {!mine && edges.first && !direct ? (
+              <Pressable
+                style={[styles.speaker, { alignSelf: 'flex-start', maxWidth: '100%', backgroundColor: p.botBubble, borderRadius: 12, paddingEnd: 6 }]}
+                disabled={!m}
+                onPress={() => m && setMenuMember(m)}
+                accessibilityRole="button"
+                accessibilityLabel={t('member.optionsFor', { name: item.speakerName })}
+                hitSlop={{ top: 6, bottom: 4 }}
+              >
+                <Avatar letter={m?.avatarLetter ?? item.speakerName.slice(0, 1).toUpperCase()} color={m?.color ?? '#64748b'} size={20} />
+                <Text style={{ color: textColor(m?.color ?? p.secondary), fontSize: 13, marginLeft: 6, fontWeight: '700' }} numberOfLines={1}>
+                  {item.speakerName}
+                </Text>
+                {m?.role === 'front_door' && members.length > 1 ? <LeadTag /> : null}
+              </Pressable>
+            ) : null}
+            <Bubble
+              quoteTitle={replyLinks.quoteTitle.get(item.id)}
+              onOpenQuote={source ? () => live.current.jumpTo(source) : undefined}
+              focusId={`group-message-${id}-${item.id}`} highlighted={destination === item.id}
+              humanReply={item.speakerKind === 'user'}
+              galleryId={item.id}
+              mine={mine}
+              text={item.content}
+              attachmentUrl={item.attachmentUrl}
+              attachmentName={item.attachmentName}
+              failed={item.status === 'error'}
+              typing={!mine && (item.status === 'pending' || item.status === 'streaming')}
+              time={clockTime(item.createdAt)}
+              onRetry={'seen' in item ? () => live.current.retry(item as FailedSend) : undefined}
+              chatKey={!mine && m?.key.startsWith('instance:') ? m.key : undefined}
+              fileGroup={id}
+              localUri={
+                'localUri' in item
+                  ? (item.localUri as string)
+                  : mine && item.attachmentName && item.turnId && sentTurnFiles.current.has(turnFileKey(item.turnId, item.attachmentName))
+                    ? (sentTurnFiles.current.get(turnFileKey(item.turnId, item.attachmentName)) ?? null)
+                    : (mine && item.attachmentName && outgoing.find((o) => item.attachmentName === o.attachmentName && !o.knownIds.has(item.id))?.localUri) || null
+              }
+              sending={outgoing.some((o) => o.id === item.id && !o.landed)}
+              onReply={!item.id.startsWith('local-') && item.status !== 'pending' && item.status !== 'streaming' ? () => live.current.replyFor(item) : undefined}
+              queued={
+                mine && item.status === 'queued'
+                  ? t('group.queuedFinish')
+                  : mine && queue.some((q) => q.id === item.id)
+                    ? (item as QueuedSend).failed
+                      ? t('group.notSent', { reason: (item as QueuedSend).failed ?? '' })
+                      : t('group.queuedFinish')
+                    : null
+              }
+              onCancel={() => (item.status === 'queued' ? void live.current.cancelServerQueued(item.id) : setQueue((q) => q.filter((x) => x.id !== item.id)))}
+              onWithdraw={mine && isUuidLike(item.id) && item.status !== 'queued' && item.status !== 'pending' && item.status !== 'streaming' ? () => live.current.withdraw(item.id) : undefined}
+              onRetryQueued={(item as QueuedSend).failed ? () => setQueue((q) => q.map((x) => (x.id === item.id ? { ...x, failed: undefined } : x))) : undefined}
+              mentions={mentionNames}
+              groupFirst={edges.first}
+              groupLast={edges.last}
+              saveFrom={profile ? (mine ? t('friends.chatWith', { name: profile.name }) : profile.name) : mine || !item.speakerName ? (data?.group.name ?? t('group.fallbackName')) : `${item.speakerName} · ${data?.group.name ?? t('group.fallbackName')}`}
+            />
+            {latest && !excerpt ? (
+              <ReplyContext author={latest.speakerName} time={(dayKey(latest.createdAt) !== dayKey(item.createdAt) ? dayLabel(latest.createdAt, now) + ' · ' : '') + clockTime(latest.createdAt)} onOpen={() => live.current.jumpTo(latest.id)} />
+            ) : null}
+            {checksByMessage.get(item.id)?.map((c) => <CheckCard key={c.id} check={c} onToggle={(c, done) => live.current.toggleCheck(c, done)} share={<TaskShareButton check={c} />} />)}
+          </View>
+        )
+      }}
+    />
+    ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [reversed, replyLinks, replyViewport.visible, replyViewport.config, replyViewport.changed, now, p, previous, running, dropped, progress, steps, elapsed, members, memberById, direct, destination, id, outgoing, queue, mentionNames, profile, groupName, checksByMessage, clock24],
+  )
+  return (
+    <DesktopChatShell kind={direct ? 'chats' : 'groups'} activeId={id}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: p.chatBg, overflow: 'hidden' }} edges={['top', 'bottom']}>
+      <ChatHeader
+        hideBack={desktopSplit}
+        avatar={
+          friend ? <PersonAvatar userId={friend.userId} name={friend.name} size={34} /> : unknownKind ? null : <GroupAvatar id={id} name={data?.group.name ?? t('group.fallbackName')} count={members.length} size={34} />
+        }
+        title={friend ? friend.name : unknownKind ? '' : (data?.group.name ?? t('group.fallbackName'))}
+        // The bots' names, unless the group's name already says them (all, or one of them).
+        subtitle={
+          goingOut
+            ? sendingWord(outgoing.filter((o) => !o.landed).map((o) => o.attachmentName))
+            : friend
+            ? handleLine(friend.name, friend.handle) || undefined
+            : running && data
+            ? nowDoing
+              ? `${speaking}: ${stepWords(nowDoing.label)}`
+              : t('group.replying', { name: speaking })
+            : data
+            ? data.group.name === members.map((m) => m.name).join(', ') || members.some((m) => m.name === data.group.name)
+              ? tn('groups.botCount', members.length)
+              : members.map((m) => m.name).join(', ')
+            : null
+        }
+        onPressTitle={unknownKind ? undefined : direct ? openFriendMenu : () => router.push({ pathname: '/group-info/[id]', params: { id } })}
+        // New chat sits left of the info icon, not in the bar's far corner, where it was easy to hit by mistake.
+        beforeInfo={
+          guest || direct || unknownKind ? null : <Pressable
+            onPress={() => void newSession()}
+            disabled={newSessionOff}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={t('sessions.new')}
+            accessibilityState={{ disabled: newSessionOff }}
+            style={[styles.newButton, newSessionOff && { opacity: 0.45 }]}
+          >
+            <Ionicons name="create-outline" size={23} color={p.primary} />
+          </Pressable>
+        }
+        right={
+          unknownKind ? null : direct ? (
+            <ConversationActions key={conversationId ?? id} title={exportTitle} lines={exportLines} otherOptions={friendOptions} />
+          ) : <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+          <Pressable onPress={() => setSearchScope(conversationId ?? null)} disabled={!canSearch} accessibilityRole="button"
+            accessibilityLabel={t('chat.searchHistory')} accessibilityState={{ expanded: searchOpen, disabled: !canSearch }} style={[styles.newButton, !canSearch && { opacity: 0.45 }]}>
+            <Ionicons name="search-outline" size={23} color={p.primary} />
+          </Pressable>
+          <Pressable
+            onPress={() => router.push({ pathname: '/group-todos/[id]', params: { id } })}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={t('check.todos')}
+            style={[styles.tasksButton, { backgroundColor: pinned.length ? p.chipActive : 'transparent' }]}
+          >
+            <Ionicons name="checkbox-outline" size={20} color={pinned.length ? p.onChipActive : p.primary} />
+            {pinned.length > 0 ? (
+              <Text style={{ color: p.onChipActive, fontSize: 12.5, fontWeight: '700', marginLeft: 4 }}>{pinned.length}</Text>
+            ) : null}
+          </Pressable>
+          <ConversationActions key={conversationId ?? id} title={exportTitle} lines={exportLines} />
+          </View>
+        }
+      />
+      {searchOpen && data?.group.id === id && !direct && (
+        <ChatSearch key={conversationId} conversationId={conversationId} groupId={id} members={members} name={data.group.name}
+          onClose={() => setSearchScope(null)}
+          showInChat={messageId => {
+            if (!reversed.some(m => m.id === messageId)) return false
+            setSearchScope(null)
+            jumpTo(messageId)
+            return true
+          }} />
+      )}
+      <KeyboardAvoidingView style={{ flex: 1, overflow: 'hidden' }} behavior="padding">
+        {error ? <Banner text={error} /> : null}
+        {notice ? <Banner text={notice} /> : null}
+        {offline.length > 0 ? (
+          <View style={[styles.power, { backgroundColor: p.chip, borderColor: p.border }]}>
+            {/* One box: a failed wake says why in place of the status, not in a second banner. */}
+            <Text style={{ color: wakeError && !waking ? p.danger : p.text, flex: 1, fontSize: 14 }}>
+              {wakeError && !waking ? wakeError : offlineText(offline, waking)}
+            </Text>
+            {guest ? null : waking || offlineStarting ? (
+              <ActivityIndicator color={p.secondary} />
+            ) : (
+              <SmallButton
+                primary
+                label={wakeError ? t('common.tryAgain') : offline.every((m) => m.status === 'sleeping' || m.status === 'starting' || m.status === 'creating') ? t('chat.wake') : t('chat.turnOn')}
+                onPress={() => void wakeAll()}
+              />
+            )}
+          </View>
+        ) : wakeError ? (
+          <Banner text={wakeError} />
+        ) : null}
+        {pinned.length ? (
+          <Pressable
+            onPress={() => router.push({ pathname: '/group-todos/[id]', params: { id } })}
+            accessibilityRole="button"
+            accessibilityLabel={t('task.barLabel', { n: pinned.length })}
+            style={({ pressed }) => [styles.taskBar, { backgroundColor: p.card, borderBottomColor: p.border, zIndex: 15 }, pressed && { opacity: 0.8 }]}
+          >
+            <Text style={{ fontSize: 13 }}>📌</Text>
+            <Text style={{ flex: 1, color: p.text, fontSize: 13.5, marginLeft: 6 }} numberOfLines={1}>
+              {pinned.slice(0, 3).map((c, i) => (
+                <Text key={c.id}>
+                  {i ? <Text style={{ color: p.secondary }}>{'  |  '}</Text> : null}
+                  <Text style={{ fontWeight: '700' }}>{c.assignee?.me ? t('chat.you') : c.assignee?.name}</Text>
+                  {`${t('task.sep')}${c.text}`}
+                  {c.dueAt ? <Text style={{ color: isLate(c, now) ? p.danger : p.secondary }}>{` · ${dueText(c.dueAt, now)}`}</Text> : null}
+                </Text>
+              ))}
+            </Text>
+            <Text style={{ color: p.secondary, fontSize: 13, marginLeft: 6 }}>{pinned.length} ›</Text>
+          </Pressable>
+        ) : null}
+        {/* Not ListEmptyComponent: Android draws it inside the inverted list upside down. */}
+        {!data && !error ? (
+          // Nothing saved on this device yet and the server has not answered: say it is loading, not an empty chat.
+          <View pointerEvents="none" style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }]}>
+            <ActivityIndicator color={p.secondary} accessibilityLabel={t('common.loading')} />
+          </View>
+        ) : null}
+        {data && reversed.length === 0 && !running && friend ? (
+          <ChatIntro
+            avatar={<PersonAvatar userId={friend.userId} name={friend.name} size={64} />}
+            title={friend.name}
+            subtitle={handleLine(friend.name, friend.handle) || undefined}
+            hint={t('friends.introHint')}
+          />
+        ) : data && reversed.length === 0 && !running ? (
+          <ChatIntro
+            avatar={<GroupAvatar id={id} name={data.group.name} count={members.length} size={64} />}
+            title={data.group.name}
+            subtitle={tn('groups.botCount', members.length)}
+            hint={
+              lead && members.length > 1
+                ? t('group.introLead', { name: lead.name })
+                : t('group.introNoLead')
+            }
+          >
+            {previous ? (
+              <View style={[styles.prevCard, { backgroundColor: p.card, borderColor: p.border }]}>
+                <Text style={{ color: p.secondary, fontSize: 12.5 }}>
+                  {t('conv.previous')} · {conversationRange(previous, now)} · {tn('conv.messages', previous.count)}
+                </Text>
+                {previous.preview ? (
+                  <Text style={{ color: p.text, fontSize: 14.5, marginTop: 4 }} numberOfLines={2}>
+                    “{previous.preview}”
+                  </Text>
+                ) : null}
+                <View style={{ flexDirection: 'row', marginTop: 10 }}>
+                  {!guest ? (
+                    <Pressable
+                      onPress={() => void continueConversation(previous.id)}
+                      disabled={continuing}
+                      accessibilityRole="button"
+                      style={({ pressed }) => [styles.prevMain, { backgroundColor: p.primary, opacity: continuing || pressed ? 0.75 : 1 }]}
+                    >
+                      {continuing ? <ActivityIndicator color={p.onPrimary} size="small" /> : <Text style={{ color: p.onPrimary, fontWeight: '700', fontSize: 14 }}>↩ {t('conv.continueLast')}</Text>}
+                    </Pressable>
+                  ) : null}
+                  <Pressable onPress={openConversations} accessibilityRole="button" style={[styles.prevSide, { backgroundColor: p.chip }]}>
+                    <Text style={{ color: p.text, fontSize: 14 }}>{t('conv.all')}</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
+            <View style={{ alignSelf: 'stretch', marginTop: 12 }}>
+              {members.map((mb) => (
+                <StarterChip
+                  key={mb.id}
+                  left={<Avatar letter={mb.avatarLetter} color={mb.color} size={30} />}
+                  label={mb.job ? t('group.memberWithJob', { name: mb.name, job: mb.job }) : mb.name}
+                  // The same tag its replies carry in the chat, so the list says which bot answers first.
+                  after={mb.role === 'front_door' && members.length > 1 ? <LeadTag /> : undefined}
+                  accessibilityLabel={mb.role === 'front_door' && members.length > 1 ? `${mb.name}, ${t('groupInfo.lead')}` : undefined}
+                  onPress={() => setText(`@${mentionHandle(mb.name)} `)}
+                />
+              ))}
+            </View>
+          </ChatIntro>
+        ) : (
+        <GalleryProvider order={galleryIds}>
+        <ChatWallpaper>
+        <WheelFlip style={{ flex: 1, overflow: 'hidden' }}>
+          {messageList}
+        </WheelFlip>
+        <SelectionLayer />
+        </ChatWallpaper>
+        </GalleryProvider>
+        )}
+        <MentionBar value={text} names={mentionNames} onPick={setText} />
+        <MemberMenu
+          groupId={id}
+          member={menuMember}
+          members={members}
+          guest={guest}
+          onMention={(handle) => setText((cur) => `${cur}${cur && !/\s$/.test(cur) ? ' ' : ''}@${handle} `)}
+          onChanged={() => void load()}
+          onClose={() => setMenuMember(null)}
+        />
+        {friend && !friend.canWrite ? (
+          <View style={[styles.readOnly, { backgroundColor: p.card, borderTopColor: p.border }]}>
+            <Text style={{ color: p.secondary, fontSize: 14 }}>{t('friends.readOnly', { name: friend.name })}</Text>
+            <SmallButton
+              label={t('friends.addAgain')}
+              primary
+              onPress={() => router.push({ pathname: '/friend', params: { id: friend.handle } })}
+              style={{ marginRight: 0, marginTop: 10, alignItems: 'center', paddingVertical: 10 }}
+            />
+          </View>
+        ) : (
+        <Composer
+          value={text}
+          onChange={setText}
+          onSend={send}
+          onStop={stop}
+          running={running}
+          sending={sending}
+          placeholder={
+            direct
+              ? t('friends.messagePlaceholder')
+              : (data?.group.people?.length ?? 0) > 1
+              ? pending.length ? t('group.addMessagePlaceholderPeople') : t('group.messagePlaceholderPeople')
+              : pending.length ? t('group.addMessagePlaceholder') : t('group.messagePlaceholder')
+          }
+          onAttach={attach}
+          attachments={pending.map((f) => ({ uri: f.uri, name: f.name, isImage: isImageName(f.name) || f.type.startsWith('image/') }))}
+          onRemoveAttachment={(i) => setPending((cur) => cur.filter((_, j) => j !== i))}
+          replyTo={replyTo}
+          onCancelReply={() => setReplyTo(null)}
+          canQueue
+        />
+        )}
+        <AttachSheet
+          visible={attachOpen}
+          title={friend ? t('friends.sendTo', { name: friend.name }) : t('group.sendToGroup')}
+          subtitle={t('group.attachSub')}
+          onPick={(k) => void pickAttachment(k)}
+          onPaste={
+            clip.available
+              ? () => {
+                  setAttachOpen(false)
+                  void pasteImage()
+                }
+              : undefined
+          }
+          onClose={() => setAttachOpen(false)}
+        />
+      </KeyboardAvoidingView>
+      <TextPrompt
+        visible={friendMenu === 'rename'}
+        title={t('friends.rename')}
+        hint={t('friends.nicknameHint')}
+        initial={profile?.nickname ?? ''}
+        placeholder={profile?.name}
+        maxLength={40}
+        extra={profile?.nickname ? { label: t('friends.clearNickname'), onPress: () => void saveNickname(null) } : undefined}
+        onSave={(name) => void saveNickname(name)}
+        onClose={() => setFriendMenu(null)}
+      />
+      <ActionSheet visible={friendMenu === 'main'} title={friend?.name} options={friendOptions} cancel onClose={() => setFriendMenu((m) => (m === 'main' ? null : m))} />
+      <ActionSheet
+        visible={friendMenu === 'remove'}
+        title={friend ? t('friends.removeConfirm', { name: friend.name }) : undefined}
+        subtitle={t('friends.removeNote')}
+        subtitleLines={0}
+        options={removeOptions}
+        cancel
+        onClose={() => setFriendMenu((m) => (m === 'remove' ? null : m))}
+      />
+      <ActionSheet
+        visible={friendMenu === 'groups'}
+        title={t('friends.addToGroup')}
+        options={ownGroups.map((g) => ({ label: g.name, icon: 'people-outline' as const, onPress: () => void addToGroup(g) }))}
+        cancel
+        onClose={() => setFriendMenu((m) => (m === 'groups' ? null : m))}
+      />
+    </SafeAreaView>
+    </DesktopChatShell>
+  )
+}
+
+/** Marks the bot that answers messages that @mention nobody. */
+/** Groups whose "New chat" request has not been answered yet; settles either way. */
+const pendingResets = new Map<string, Promise<void>>()
+
+function LeadTag() {
+  const p = usePalette()
+  return (
+    <View style={[styles.lead, { borderColor: p.buttonBorder }]}>
+      <Text style={{ color: p.secondary, fontSize: 11, fontWeight: '700' }}>{t('groupInfo.lead')}</Text>
+    </View>
+  )
+}
+
+function offlineText(offline: { name: string; status: string }[], waking: boolean): string {
+  const starting = (st: string) => st === 'starting' || st === 'creating'
+  if (waking || offline.every((m) => starting(m.status))) {
+    return t(offline.length === 1 ? 'group.startingOne' : 'group.startingMany', { names: offline.map((m) => m.name).join(', ') })
+  }
+  if (offline.length === 1) {
+    const m = offline[0]
+    return t(m.status === 'sleeping' ? 'group.asleepOne' : 'group.offOne', { name: m.name })
+  }
+  return tn('group.notOn', offline.length, { names: offline.map((m) => m.name).join(', ') })
+}
+
+const styles = StyleSheet.create({
+  readOnly: { paddingHorizontal: 14, paddingVertical: 12, borderTopWidth: StyleSheet.hairlineWidth },
+  replyLink: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, marginHorizontal: 6, marginTop: 2, borderRadius: 14 },
+  newButton: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  tasksButton: { minWidth: 40, minHeight: 34, paddingHorizontal: 9, borderRadius: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginLeft: 2 },
+  prevCard: { alignSelf: 'stretch', marginTop: 14, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 12 },
+  prevMain: { flex: 1, borderRadius: 999, paddingVertical: 8, alignItems: 'center', marginRight: 8 },
+  prevSide: { borderRadius: 999, paddingVertical: 8, paddingHorizontal: 16, alignItems: 'center' },
+  prevLink: { alignSelf: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 5, marginBottom: 10 },
+  taskBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
+  speaker: { flexDirection: 'row', alignItems: 'center', marginBottom: 4, marginLeft: 2, maxWidth: '84%' },
+  // Lined up with the reply bubbles: the header around it is inset 4 more than the list.
+  steps: { marginTop: 8, marginLeft: -4, alignSelf: 'flex-start', maxWidth: '84%', borderWidth: StyleSheet.hairlineWidth, borderRadius: 18, paddingHorizontal: 13, paddingVertical: 9 },
+  lead: { marginLeft: 6, borderWidth: 1, borderRadius: 6, paddingHorizontal: 5, paddingVertical: 1 },
+  power: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginHorizontal: 12,
+    marginTop: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+})

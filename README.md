@@ -1,0 +1,111 @@
+# Tellsquad
+
+Chat with all your bots, run bot group chats and get their alerts in one place.
+
+Tellsquad is a phone and desktop app for people who run several AI agents. Instead of one
+messenger chat per bot, every bot gets its own chat, bots can share group rooms, and alerts
+from any bot land in one inbox with push notifications you control per bot.
+
+- Direct chats with your Hermes and OpenClaw bots
+- Multi-bot group rooms with @mentions and tasks
+- Real-time alerts, approvals and follow-up triage
+- Per-bot push rules (always, urgent only, never) and quiet hours
+- Any bot can send alerts through a small HTTP API (see below)
+
+This repository holds the apps:
+
+| Folder | What |
+| --- | --- |
+| `app/` | The Expo app (React Native) for Android and iPhone. It also renders the desktop screens. |
+| `desktop/` | The Electron shell that turns the app's web export into a macOS app. |
+
+## How it works
+
+The apps talk to a Tellsquad server. The hosted server is https://openclawlaunch.com: you sign
+in there (Google, GitHub or email) and the app keeps a device session. The server code is not
+part of this repository.
+
+The server address is set at build time with `EXPO_PUBLIC_API_BASE_URL` and defaults to
+https://openclawlaunch.com. EAS builds take it from the `env` of the profile in
+`app/eas.json`, which names openclawlaunch.com, so change it there too. The Mac app uses
+`apiOrigin` in `desktop/package.json`.
+
+## Send an alert from any bot
+
+Create a bot in the app's Bots tab to get its key (`ibk_...`), then:
+
+```bash
+curl -X POST https://openclawlaunch.com/api/v1/notify \
+  -H "Authorization: Bearer ibk_..." \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Backup finished","body":"Nightly backup took 4 min.","priority":"normal"}'
+```
+
+Fields: `body` (required), `title`, `priority` (`urgent`, `normal` or `low`) and up to 3
+`actions` (`[{ "id": "ok", "label": "OK" }]`). To attach one file (under 10 MB), send
+`multipart/form-data` with `file` plus either a `payload` field holding the JSON above or the
+`body`, `title` and `priority` fields. The alert lands in the bot's chat; whether it also
+pushes follows your per-bot rule, mute and quiet hours.
+
+## Build it yourself
+
+You need a current Node.js LTS release.
+
+```bash
+cd app
+npm ci                  # also applies patches/ with patch-package
+npm run typecheck
+npm test
+npx expo run:android    # or run:ios: a native debug build on a device or emulator
+```
+
+Sign-in needs a native build: Expo Go cannot open the app's link scheme, and
+openclawlaunch.com does not accept Expo Go's own sign-in address. The EAS `development`
+profile also needs `npx expo install expo-dev-client` first.
+
+Native builds use EAS. Before your first build:
+
+- Run `eas init` and set `EAS_PROJECT_ID` and `EAS_OWNER` to your own Expo project.
+- Change `BUNDLE_ID` in `app/app.config.ts` to an identifier you own.
+- The phone app keeps one set of local data (chat cache, drafts, pending invites) per install.
+  If you switch an installed build to a different server, uninstall it first so nothing from
+  the old server is sent to the new one. Sign-ins are already kept per server.
+- If you change the link scheme (`tellsquad`), change every copy of it or sign-in and
+  notification taps break: `scheme` in `app/app.config.ts`, `APP_SCHEME` in
+  `app/src/appIdentity.ts`, the `tellsquad://` links in `app/src/MoveToTellsquad.tsx` and
+  `app/modules/inbox-keepalive/.../KeepaliveService.kt`, and `SCHEME` plus `protocols` in
+  `desktop/main.js` and `desktop/package.json`. `grep -rn tellsquad app/src app/modules desktop`
+  finds them.
+- Android builds need a Firebase `google-services.json` (for push), or point
+  `GOOGLE_SERVICES_JSON` at yours. It is not in this repository.
+- The Android app asks its server for newer APKs (`findNewerApk` in
+  `app/src/UpdatesProvider.tsx`). Built against openclawlaunch.com, it offers the official
+  app, so switch that off in a build of your own.
+
+The macOS app:
+
+```bash
+cd app && npm ci
+cd ../desktop && npm ci
+npm run dist            # builds release/Tellsquad-<version>.dmg
+# run from source, with its own data folder (never the installed app's sign-in):
+npm run build:web && BOT_INBOX_USER_DATA=$HOME/.tellsquad-dev npm start
+```
+
+The desktop app's server is `apiOrigin` in `desktop/package.json`; the screens and the shell
+both use it, and the sign-in token is only ever sent there. `desktop/README.md` covers
+signing and testing. A packaged build whose `apiOrigin` is openclawlaunch.com updates itself
+from there (`desktop/updater.js`); a build for any other server never updates itself and keeps
+its sign-in in a data folder of its own.
+
+## Contributing
+
+Issues and pull requests are welcome. Please keep changes focused and include tests for
+behaviour changes (`npm test` in `app/`). User-visible text lives in `app/src/locales/`; add
+new strings to every locale.
+
+## License
+
+The code in this repository is licensed under the Apache License 2.0 (see `LICENSE`), except
+the patches in `app/patches/`, which change third-party packages and keep those packages'
+licenses. The Tellsquad name and logo are not covered by any of these licenses; see `NOTICE`.

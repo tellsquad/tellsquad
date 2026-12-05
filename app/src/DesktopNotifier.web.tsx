@@ -1,0 +1,90 @@
+import { useEffect, useState } from 'react'
+import { router } from 'expo-router'
+import { useAuth } from './auth'
+import { desktopNotices, type DesktopSeen } from './desktopNotify'
+import { baselineGroups, unreadGroups, useGroupSeen } from './groupSeen'
+import { baselineChats, useChatSeen } from './chatSeen'
+import type { Friend, InboxBot, GroupListItem } from './types'
+import { routeForPush } from './pushRoute'
+import { isUnreadFriend } from './savedChat'
+import { setTabBadge, unreadChatCount, useTabBadge } from './tabBadges'
+import { isViewing } from './viewing'
+
+const POLL_MS = 20_000
+
+interface DesktopShell {
+  setBadge?(count: number): void
+  focus?(): void
+}
+
+const shell = (): DesktopShell | null => (globalThis as { botInboxDesktop?: DesktopShell }).botInboxDesktop ?? null
+
+/** Bot Inbox for Mac: Mac notifications and the Dock number, while the app is open. */
+export function DesktopNotifier(): null {
+  const { status, api } = useAuth()
+  const chatSeen = useChatSeen()
+  const groupSeen = useGroupSeen()
+  const [snapshot, setSnapshot] = useState<{ api: typeof api; at: number; bots: InboxBot[]; groups: GroupListItem[]; friends: Friend[] } | null>(null)
+  // The Dock shows what the Chats and Groups tabs show, so the two never disagree.
+  const waiting = useTabBadge('chats') + useTabBadge('groups')
+  useEffect(() => {
+    shell()?.setBadge?.(status === 'signedIn' ? waiting : 0)
+  }, [status, waiting])
+  useEffect(() => {
+    if (status !== 'signedIn' || !snapshot || snapshot.api !== api) return
+    const friendsUnread = snapshot.friends.filter((f) => isUnreadFriend(f, groupSeen)).length
+    setTabBadge('chats', unreadChatCount(snapshot.bots, new Date(), chatSeen) + friendsUnread, snapshot.at)
+    setTabBadge('groups', unreadGroups(snapshot.groups, groupSeen).size, snapshot.at)
+  }, [status, api, snapshot, chatSeen, groupSeen])
+  useEffect(() => {
+    if (status !== 'signedIn') {
+      setSnapshot(null)
+      return undefined
+    }
+    let seen: DesktopSeen | null = null
+    let alive = true
+    let busy = false
+    const look = async () => {
+      if (busy) return
+      busy = true
+      try {
+        const startedAt = Date.now()
+        const [b, g, f] = await Promise.all([
+          api.bots(),
+          api.groups(),
+          api.friends().catch(() => ({ friends: [] as Friend[], incoming: [], outgoing: [] })),
+        ])
+        if (!alive) return
+        const now = new Date()
+        const r = desktopNotices(seen, b.bots, g.groups, now)
+        seen = r.seen
+        // The tab bar refreshes its own numbers only while a tab is on screen; keep them fresh inside a chat too.
+        baselineChats(b.bots.map((bot) => ({ id: bot.key, lastMessage: bot.lastMessage })))
+        // Same rule as the tab bar: groups not opened here yet start as read.
+        baselineGroups(g.groups)
+        setSnapshot({ api, at: startedAt, bots: b.bots, groups: g.groups, friends: f.friends })
+        if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+        for (const n of r.notices) {
+          // Already reading that conversation in a focused window: nothing to announce.
+          if (document.hasFocus() && isViewing(n.data)) continue
+          const shown = new Notification(n.title, { body: n.body, tag: n.tag })
+          shown.onclick = () => {
+            shell()?.focus?.()
+            router.push(routeForPush(n.data))
+          }
+        }
+      } catch {
+        // Offline or signed out mid-look: the next look tries again.
+      } finally {
+        busy = false
+      }
+    }
+    void look()
+    const timer = setInterval(() => void look(), POLL_MS)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
+  }, [status, api])
+  return null
+}

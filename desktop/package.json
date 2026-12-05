@@ -1,0 +1,55 @@
+{
+  "name": "bot-inbox-desktop",
+  "productName": "Tellsquad",
+  "version": "0.7.28",
+  "apiOrigin": "https://openclawlaunch.com",
+  "private": true,
+  "description": "Tellsquad for Mac (formerly Bot Inbox): the phone app's screens in a desktop window.",
+  "author": "OpenClaw Launch",
+  "main": "main.js",
+  "scripts": {
+    "build:web": "API=$(node -p \"require('./package.json').apiOrigin\") && cd ../app && EXPO_PUBLIC_API_BASE_URL=$API npx expo export --platform web --output-dir ../desktop/web --clear",
+    "start": "electron .",
+    "dist": "npm run build:web && electron-builder --mac dmg --x64"
+  },
+  "devDependencies": {
+    "electron": "^39.2.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.tellsquad.desktop",
+    "productName": "Tellsquad",
+    "files": [
+      "main.js",
+      "preload.js",
+      "updater.js",
+      "chat-documents.js",
+      "web/**"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "protocols": [
+      {
+        "name": "Tellsquad sign-in",
+        "schemes": [
+          "tellsquad"
+        ]
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "../app/assets/icon.png",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "identity": "-",
+      "hardenedRuntime": false
+    }
+  }
+}

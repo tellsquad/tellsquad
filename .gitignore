@@ -1,0 +1,13 @@
+node_modules/
+.expo/
+dist/
+web/
+release/
+*.tsbuildinfo
+.env*
+google-services.json
+GoogleService-Info.plist
+*.p8
+*.jks
+*.keystore
+.DS_Store

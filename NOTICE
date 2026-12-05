@@ -1,0 +1,17 @@
+Tellsquad
+Copyright 2026 Digtech Ai Ltd
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Files in app/patches/ change third-party packages and keep those packages' own licenses
+(react-native-webview: MIT, Copyright (c) 2015-present, Facebook, Inc.; full text in
+app/patches/LICENSE-react-native-webview).
+
+The chat background images (app/assets/wall-*.jpg) were drawn by code for this repository
+and are covered by the same license.
+
+Trademarks: "Tellsquad" and the Tellsquad logo are trademarks of Digtech Ai Ltd. As section 6
+of the Apache License says, the license does not grant permission to use them. The logo
+artwork files are included so the official app can be built from this source, and you may
+copy them as part of this repository; a build you distribute must use its own name and icon
+so nobody mistakes it for the official app.

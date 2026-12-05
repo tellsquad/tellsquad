@@ -1,0 +1,18 @@
+diff --git a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
+index 1b5c4c9..ee81288 100644
+--- a/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
++++ b/node_modules/react-native-webview/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
+@@ -141,6 +141,13 @@ public class RNCWebChromeClient extends WebChromeClient implements LifecycleEven
+ 
+     @Override
+     public void onPermissionRequest(final PermissionRequest request) {
++        // Bot Inbox: a bot's page (src/SealedPage.tsx) never gets the camera, the microphone or
++        // anything else. Upstream grants capture silently whenever the app itself holds the
++        // permission, which Bot Inbox does for voice input and photos.
++        if (true) {
++            request.deny();
++            return;
++        }
+ 
+         grantedPermissions = new ArrayList<>();
+ 
