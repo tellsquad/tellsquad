@@ -1,6 +1,7 @@
 import type { Messages } from './en'
 
 export const ar: Messages = {
+  'chat.openReport': 'فتح التقرير',
   'conversation.actions': 'إجراءات المحادثة',
   'conversation.share': 'مشاركة المحادثة',
   'conversation.export': 'تصدير سجل المحادثة',
@@ -219,6 +220,8 @@ export const ar: Messages = {
   'error.signInExpired': 'انتهت صلاحية تسجيل الدخول، حاول مرة أخرى.',
   'error.rateLimited': 'طلبات كثيرة جدًا. انتظر قليلًا ثم حاول مرة أخرى.',
   'error.notFound': 'غير موجود. ربما تم حذفه.',
+  'error.sendInDoubt': 'ربما أُرسل هذا بالفعل. تحقّق من المحادثة قبل إرساله مجددًا.',
+  'error.incompleteFileBatch': 'انقطع إرسال هذه المجموعة من الملفات. أرفق الملفات من جديد لإرسالها معًا.',
   'error.signedOut': 'تم تسجيل خروجك.',
   'error.messageTooLong': 'هذه الرسالة طويلة جدًا.',
   'error.noWebhook': 'ليس لهذا البوت عنوان webhook، لذا لا يمكنه استقبال الرسائل.',
@@ -956,6 +959,7 @@ export const ar: Messages = {
   'group.notSent': 'لم يُرسل: {reason}',
   'group.queuedFinish': 'يُرسل عندما تنتهي البوتات',
   'group.unconfirmed': 'تعذّر تأكيد الإرسال. تحقّق من المحادثة قبل الإرسال مرة أخرى.',
+  'group.closedMidSend': 'أُغلق التطبيق قبل إرسال هذا.',
   'group.retryBusy': 'البوتات ما زالت تردّ. حاول مجددًا عندما تنتهي.',
   'chat.composerLabel': 'رسالة',
   'common.stale': 'تعذّر التحديث. يُعرض ما حُفظ سابقًا.',

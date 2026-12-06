@@ -26,9 +26,14 @@ class InboxKeepaliveModule : Module() {
       val c = ctx() ?: return@Function false
       val prefs = KeepalivePrefs(c)
       // Another account: its notifications start from now, not from the last one's position.
-      if (prefs.token != token) prefs.cursor = null
-      prefs.baseUrl = baseUrl
-      prefs.token = token
+      // The same token already stored is left as it is (no re-encrypting on every app open).
+      val same = prefs.tokenMatches(token)
+      if (same == false) prefs.cursor = null
+      if (same == true && prefs.hasSealedToken && prefs.baseUrl == baseUrl && prefs.pairedWith(baseUrl)) {
+        // Already stored together: nothing to write.
+      } else if (!prefs.saveToken(token, dropOldOnFailure = same == false, base = baseUrl)) {
+        return@Function false
+      }
       prefs.title = title
       prefs.text = text
       prefs.channelName = channelName

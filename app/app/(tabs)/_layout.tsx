@@ -37,8 +37,8 @@ export default function TabsLayout() {
   const { width } = useWindowDimensions()
   const sidebar = Platform.OS === 'web' && width >= DESKTOP_RAIL_WIDTH
   const api = useApi()
-  const bots = useLoad(async () => ({ at: Date.now(), ...(await api.bots()) }), { pollMs: 20_000 })
-  const groups = useLoad(async () => ({ at: Date.now(), ...(await api.groups()) }), { pollMs: 20_000 })
+  const bots = useLoad(async () => ({ at: Date.now(), ...(await api.bots(true)) }), { pollMs: 20_000 })
+  const groups = useLoad(async () => ({ at: Date.now(), ...(await api.groups(true)) }), { pollMs: 20_000 })
   const seen = useGroupSeen()
   const chatSeen = useChatSeen()
   const friends = useFriends(30_000)

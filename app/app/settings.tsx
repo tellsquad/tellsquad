@@ -5,6 +5,7 @@ import { AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch,
 import { DateTimePickerAndroid } from '@react-native-community/datetimepicker'
 import * as WebBrowser from 'expo-web-browser'
 import Ionicons from '@expo/vector-icons/Ionicons'
+import { toast } from '../src/toast'
 import { ActionSheet } from '../src/ActionSheet'
 import { useApi, useAuth } from '../src/auth'
 import { DesktopSubShell, useDesktopRail } from '../src/DesktopShell'
@@ -506,7 +507,7 @@ function LanguageRow({ topMargin }: { topMargin?: number }) {
           label: c.label,
           icon: c.code === current ? 'checkmark-circle' : 'ellipse-outline',
           onPress: () => {
-            if (c.code !== current) setLanguage(c.code)
+            if (c.code !== current && !setLanguage(c.code)) toast(t('bot.saveFailed'))
           },
         }))}
         cancel

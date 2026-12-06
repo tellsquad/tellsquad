@@ -1,5 +1,7 @@
 import { useWallpaper } from './wallpaper'
 import { WallpaperBubbles, useWallpaperBubbles, WallpaperSurface } from './WallpaperSurface'
+import { VisitorSummary } from './VisitorSummary'
+import { visitorReport } from './visitorReport'
 import { rightClick } from './rightClick'
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ActivityIndicator, BackHandler, Image, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, ToastAndroid, View, useWindowDimensions } from 'react-native'
@@ -41,7 +43,7 @@ import { splitMediaLines, type MediaFile } from './mediaLines'
 import { splitReply, type ReplyTarget } from './reply'
 import { plainText } from './markdownParse'
 import { endTextSelection, getTextSelection, startTextSelection, useTextSelection } from './textSelection'
-import { t, tn } from './i18n'
+import { isRtl, t, tn } from './i18n'
 
 export function ChatHeader({
   avatar,
@@ -80,7 +82,7 @@ export function ChatHeader({
           accessibilityLabel={t('common.back')}
           style={{ minWidth: 44, minHeight: 44, justifyContent: 'center' }}
         >
-          <Ionicons name="chevron-back" size={28} color={p.primary} />
+          <Ionicons name={isRtl() ? 'chevron-forward' : 'chevron-back'} size={28} color={p.primary} />
         </Pressable>
       )}
       <Pressable
@@ -128,6 +130,7 @@ export function Bubble({
   typing,
   time,
   onRetry,
+  failureNotice,
   localUri,
   chatKey,
   fileGroup,
@@ -143,6 +146,7 @@ export function Bubble({
   onRetryQueued,
   galleryId,
   saveFrom,
+  repeatedAlertTitle = false,
   groupFirst = true,
   groupLast = true,
 }: {
@@ -162,6 +166,7 @@ export function Bubble({
   time?: string | null
   /** For the user's own message that failed to send: tapping the note sends it again. */
   onRetry?: () => void
+  failureNotice?: string
   /** A photo still on its way: shown from the phone until the server copy replaces it. */
   localUri?: string | null
   /** The 1:1 chat this bubble is in: lets a bot's MEDIA: files be shown and opened. */
@@ -193,6 +198,7 @@ export function Bubble({
   /** The chat's name: the long-press menu offers "Save to Saved", labelled as saved from it. */
   saveFrom?: string
   /** First / last of a run of messages from the same side, as Telegram groups them: only the last has a tail. */
+  repeatedAlertTitle?: boolean
   groupFirst?: boolean
   groupLast?: boolean
 }) {
@@ -298,6 +304,8 @@ export function Bubble({
   const replied = mine || humanReply ? splitReply(rawBody) : null
   const content = replied?.body ?? rawBody
   const { files: mediaFiles, rest: body } = mine ? { files: [] as MediaFile[], rest: content } : splitMediaLines(content)
+  const report = alertTitle && !mine && !localUri && !mediaFiles.length && attachmentName && isHtmlName(attachmentName)
+    ? visitorReport(alertTitle, body) : null
   const fileRow = (name: string) => (
     <View style={[styles.fileRow, { marginBottom: body ? 6 : 0, backgroundColor: mine ? p.mineQuoteBg : p.chip }]}>
       <Ionicons name="document-text-outline" size={26} color={p.primary} />
@@ -390,7 +398,7 @@ export function Bubble({
   // Only when text ends the bubble (no file rows or buttons under it) and that text is a line.
   const blocks = useMemo(() => !mine && body ? parseMarkdown(body) : undefined, [body, mine])
   const inlineTime =
-    !!time && !typing && !sending && !!body && mediaFiles.length === 0 && !(alert && alert.actions.length > 0 && onAction) && (mine || (blocks && endsInText(blocks)))
+    !report && !!time && !typing && !sending && !!body && mediaFiles.length === 0 && !(alert && alert.actions.length > 0 && onAction) && (mine || (blocks && endsInText(blocks)))
   const timeRoom = inlineTime ? (
     // Painted in the bubble's own colour: Android draws a nested 'transparent' Text in full colour,
     // which showed the time twice there.
@@ -405,7 +413,7 @@ export function Bubble({
     ? { borderTopRightRadius: near.top, borderBottomRightRadius: near.bottom }
     : { borderTopLeftRadius: near.top, borderBottomLeftRadius: near.bottom }
   return (
-    <View style={{ width: mine ? '80%' : '88%', maxWidth: mine ? Math.min(MAX_BUBBLE_WIDTH, 520) : MAX_BUBBLE_WIDTH, alignSelf: mine ? 'flex-end' : 'flex-start', alignItems: mine ? 'flex-end' : 'flex-start' }}>
+    <View style={{ width: report ? '100%' : mine ? '80%' : '88%', maxWidth: mine ? Math.min(MAX_BUBBLE_WIDTH, 520) : MAX_BUBBLE_WIDTH, alignSelf: mine ? 'flex-end' : 'flex-start', alignItems: mine ? 'flex-end' : 'flex-start' }}>
       <Pressable
         ref={bubbleRef}
         nativeID={focusId}
@@ -421,9 +429,10 @@ export function Bubble({
           highlighted && { borderWidth: 1, borderColor: p.primary },
           corners,
           mine ? styles.bubbleMine : styles.bubbleBot,
+          report && styles.reportCard,
         ]}
       >
-        {groupLast && !urgent ? (
+        {groupLast && !urgent && !report ? (
           <View pointerEvents="none" style={[mine ? styles.tailMine : styles.tailBot, { borderBottomColor: bubbleColor }]} />
         ) : null}
         {replied ? (
@@ -440,8 +449,8 @@ export function Bubble({
         ) : null}
         {alert?.priority === 'urgent' ? <Text style={{ color: p.danger, fontSize: 12, fontWeight: '700', marginBottom: 2 }}>{t('chat.urgent')}</Text> : null}
         {alert?.priority === 'low' ? <Text style={{ color: p.secondary, fontSize: 12, marginBottom: 2 }}>{t('chat.lowPriority')}</Text> : null}
-        {alertTitle ? (
-          <Text accessibilityRole="header" style={{ color: p.text, fontSize: 17, lineHeight: 23, fontWeight: '700', marginBottom: 4 }} maxFontSizeMultiplier={MESSAGE_FONT_CAP}>
+        {alertTitle && !(report && repeatedAlertTitle) ? (
+          <Text accessibilityRole="header" style={{ color: p.text, fontSize: report ? 13 : 17, lineHeight: report ? 18 : 23, fontWeight: '700', marginBottom: report ? 8 : 4 }} maxFontSizeMultiplier={MESSAGE_FONT_CAP}>
             {alertTitle}
           </Text>
         ) : null}
@@ -476,7 +485,7 @@ export function Bubble({
               </View>
             )}
           </Pressable>
-        ) : url ? (
+        ) : report ? null : url ? (
           <Pressable onPress={() => void openChatDocument(url, attachmentName || t('chat.attachmentFallback'), galleryId, mediaHeaders, () => openFile(url, attachmentName || t('chat.attachmentFallback')))} accessibilityRole="link" accessibilityLabel={t('chat.openFile', { name: attachmentName || t('chat.attachmentLower') })}>
             {fileRow(attachmentName || t('chat.attachmentFallback'))}
           </Pressable>
@@ -486,7 +495,7 @@ export function Bubble({
         ) : null}
         {viewerSource && !openInGallery ? <ImageViewer source={viewerSource} name={attachmentName || t('chat.imageAlt')} visible={viewing} onClose={() => setViewing(false)} /> : null}
         {typing && steps?.length ? <WorkSteps steps={steps} spaced={!!text} /> : typing && !text ? <TypingDots /> : null}
-        {body && !mine ? <Markdown text={body} parsed={blocks} mentions={mentions} bg={bubbleColor} labels={!!alert} trailing={timeRoom} /> : null}
+        {report ? <VisitorSummary report={report} /> : body && !mine ? <Markdown text={body} parsed={blocks} mentions={mentions} bg={bubbleColor} labels={!!alert} trailing={timeRoom} /> : null}
         {mediaFiles.map((f, i) => (
           <View key={`${i}:${f.value}`} style={{ marginTop: body || i > 0 ? 6 : 0 }}>
             {chatKey ? (
@@ -518,6 +527,18 @@ export function Bubble({
             {timeRoom}
           </Text>
         ) : null}
+        {report ? (
+          <View style={[styles.reportFooter, { borderTopColor: p.border }]}>
+            {url && attachmentName ? (
+              <Pressable accessibilityRole="link" accessibilityLabel={t('chat.openFile', { name: attachmentName })}
+                style={styles.reportLink} onPress={() => void openChatDocument(url, attachmentName, galleryId, mediaHeaders, () => openFile(url, attachmentName))}>
+                <Ionicons name="document-text-outline" size={16} color={p.primary} />
+                <Text style={{ color: p.primary, fontSize: 13, fontWeight: '600', flexShrink: 1 }}>{t('chat.openReport')}</Text>
+              </Pressable>
+            ) : <Text style={{ color: p.secondary, flexShrink: 1, fontSize: 13 }}>{attachmentName}</Text>}
+            {time ? <Text style={{ color: p.secondary, fontSize: 12 }}>{time}</Text> : null}
+          </View>
+        ) : null}
         {alert && alert.actions.length > 0 && onAction ? <AlertButtons alert={alert} onAction={onAction} /> : null}
         {sending && mine ? (
           <View style={styles.sendingRow} accessibilityLabel={t('chat.sending')}>
@@ -531,7 +552,7 @@ export function Bubble({
           >
             {time}
           </Text>
-        ) : time && !typing ? (
+        ) : time && !typing && !report ? (
           <Text style={[styles.time, { color: timeColor, marginRight: showsImage ? CAPTION_INSET : 0 }]} maxFontSizeMultiplier={MESSAGE_FONT_CAP}>
             {time}
           </Text>
@@ -565,7 +586,9 @@ export function Bubble({
           ) : null}
         </View>
       ) : null}
-      {failed && mine ? (
+      {failed && mine && failureNotice ? (
+        <Text style={{ color: p.danger, fontSize: 12, marginTop: 2, marginHorizontal: 4 }}>{failureNotice}</Text>
+      ) : failed && mine ? (
         <Pressable onPress={onRetry} disabled={!onRetry} accessibilityRole="button" hitSlop={8}>
           <Text style={{ color: p.danger, fontSize: 12, marginTop: 2, marginHorizontal: 4 }}>{onRetry ? t('chat.notSentRetry') : t('chat.notSent')}</Text>
         </Pressable>
@@ -1223,6 +1246,9 @@ const styles = StyleSheet.create({
   selectBar: { position: 'absolute', top: 0, left: 0, right: 0, height: SELECT_BAR_H, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   bubble: { maxWidth: '100%', paddingHorizontal: BUBBLE_PAD_X, paddingTop: 7, paddingBottom: 6, borderRadius: 16, boxShadow: '0 1px 1px rgba(16, 35, 48, 0.12)' },
   // Room for the tail, so bubbles in a run line up whether or not they have one.
+  reportCard: { alignSelf: 'stretch', marginHorizontal: 4, marginVertical: 3, paddingHorizontal: 15, paddingTop: 12, paddingBottom: 0, borderRadius: 12, borderTopLeftRadius: 12, borderBottomLeftRadius: 12, boxShadow: 'none' },
+  reportFooter: { marginTop: 9, borderTopWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 40 },
+  reportLink: { minHeight: 44, flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
   bubbleBot: { marginLeft: 6 },
   bubbleMine: { marginRight: 6 },
   // A small corner triangle in the bubble's colour (borders, so it needs no SVG).
@@ -1266,17 +1292,17 @@ export { groupEdges } from './chatGroups'
 const TOP_FADE = [0.92, 0.65, 0.35, 0.12, 0]
 
 /** A quiet surface shared by direct and group conversations. */
-export function ChatWallpaper({ children }: { children: React.ReactNode }) {
+export function ChatWallpaper({ children, alertFeed = false }: { children: React.ReactNode; alertFeed?: boolean }) {
   const wallpaper = useWallpaper()
   const bubbles = useWallpaperBubbles(wallpaper)
   const p = usePalette()
   return (
-    <View style={{ flex: 1, backgroundColor: p.chatBg, overflow: 'hidden' }}>
-      <WallpaperSurface value={wallpaper} />
-      <WallpaperBubbles.Provider value={bubbles}>
+    <View style={{ flex: 1, backgroundColor: alertFeed ? p.groupedBg : p.chatBg, overflow: 'hidden' }}>
+      {alertFeed ? null : <WallpaperSurface value={wallpaper} />}
+      <WallpaperBubbles.Provider value={alertFeed ? undefined : bubbles}>
         <View style={{ flex: 1, width: '100%', maxWidth: 820, alignSelf: 'center', overflow: 'hidden' }}>
           {children}
-          {wallpaper.kind === 'plain' ? (
+          {!alertFeed && wallpaper.kind === 'plain' ? (
             <View pointerEvents="none" style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 10, zIndex: 5 }}>
               {TOP_FADE.map((o, i) => (
                 <View key={i} style={{ flex: 1, backgroundColor: p.chatBg, opacity: o }} />

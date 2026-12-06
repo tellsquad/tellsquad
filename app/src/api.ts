@@ -18,6 +18,16 @@ export class ApiError extends Error {
   }
 }
 
+// A receipt-store refusal happens before this send runs. Other server failures may follow a write.
+export function sendOutcomeUncertain(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false
+  if (error.status === 503 && error.code === 'try_again') return false
+  return error.status === 0 || error.status >= 500 || error.code === 'send_in_doubt'
+}
+
+// Matches MAX_IDS on POST /api/mobile/sends.
+const MAX_RECEIPTS_PER_REQUEST = 50
+
 const FRIENDLY: Record<string, MessageKey> = {
   invalid_grant: 'error.signInExpired',
   rate_limited: 'error.rateLimited',
@@ -36,6 +46,10 @@ const FRIENDLY: Record<string, MessageKey> = {
 }
 
 export function friendlyMessage(status: number, code: string, serverMessage?: string): string {
+  // Said in the app's language: the server's wording for it is English only.
+  if (status === 503 && code === 'try_again') return t('error.server')
+  if (code === 'send_in_doubt') return t('error.sendInDoubt')
+  if (code === 'incomplete_file_batch') return t('error.incompleteFileBatch')
   if (serverMessage) return serverMessage
   if (status === 429) return t(FRIENDLY.rate_limited)
   if (FRIENDLY[code]) return t(FRIENDLY[code])
@@ -142,18 +156,39 @@ export function createApi(opts: ApiOptions) {
    * can tell "nothing new" at a glance and neither redraws nor saves its copy again. Screens
    * treat an answer as read-only (they copy before they change anything).
    */
-  const held = new Map<string, { tag: string; text: string; token: string | null; data?: unknown }>()
+  const held = new Map<string, { tag: string; text: string; token: string | null; data?: unknown; validatedAt?: number; writeVersion?: number }>()
 
   // Two screens asking for the same list at once (Chats and the tab badges both read /bots)
   // share one request instead of making the server build it twice.
   const inflightGets = new Map<string, Promise<unknown>>()
   const getOrder = new Map<string, number>()
   let getCount = 0
-  function request<T>(method: string, path: string, body?: unknown, auth = true, timeout = timeoutMs): Promise<T> {
+  let writeVersion = 0
+  let pendingWrites = 0
+
+  // The badge timer can reuse a list just loaded by its visible screen. User-facing refreshes
+  // still go to the server, and reads begun before a completed write cannot qualify.
+  function readList<T>(path: string, forBadge: boolean): Promise<T> {
+    const token = opts.getToken()
+    const entry = held.get(path)
+    if (forBadge && !pendingWrites && token && entry?.token === token && entry.data && entry.writeVersion === writeVersion &&
+        entry.validatedAt !== undefined && Date.now() >= entry.validatedAt && Date.now() - entry.validatedAt < 12_000 &&
+        !inflightGets.has(`${token} ${path}`)) return Promise.resolve(entry.data as T)
+    return request<T>('GET', path)
+  }
+
+  function request<T>(method: string, path: string, body?: unknown, auth = true, timeout = timeoutMs, extraHeaders?: Record<string, string>): Promise<T> {
     // A read asked for after a write has finished must show that write: it never joins a read
     // that set off before it. A poll still on its way when a message was sent used to answer the
     // reload after the send, so the reply's "typing" was dropped until the next poll.
-    if (method !== 'GET') return requestOnce<T>(method, path, body, auth, timeout).finally(() => inflightGets.clear())
+    if (method !== 'GET') {
+      pendingWrites++
+      return requestOnce<T>(method, path, body, auth, timeout, extraHeaders).finally(() => {
+        pendingWrites--
+        writeVersion++
+        inflightGets.clear()
+      })
+    }
     const key = `${auth ? (opts.getToken() ?? '') : '-'} ${path}`
     const running = inflightGets.get(key)
     if (running) return running as Promise<T>
@@ -170,8 +205,9 @@ export function createApi(opts: ApiOptions) {
     return request<T>('POST', `${groupPath}/${action}`)
   }
 
-  async function requestOnce<T>(method: string, path: string, body?: unknown, auth = true, timeout = timeoutMs): Promise<T> {
-    const headers: Record<string, string> = { Accept: 'application/json' }
+  async function requestOnce<T>(method: string, path: string, body?: unknown, auth = true, timeout = timeoutMs, extraHeaders?: Record<string, string>): Promise<T> {
+    const versionAtStart = writeVersion
+    const headers: Record<string, string> = { Accept: 'application/json', ...extraHeaders }
     // A file upload: fetch sets the multipart Content-Type (with its boundary) itself.
     const isForm = typeof FormData !== 'undefined' && body instanceof FormData
     if (body !== undefined && !isForm) headers['Content-Type'] = 'application/json'
@@ -272,7 +308,11 @@ export function createApi(opts: ApiOptions) {
     // belongs to the old session, so no screen or cache may see it.
     if (auth && opts.getToken() !== usedToken) throw new ApiError(401, 'signed_out', t(FRIENDLY.unauthorized))
     const kept = method === 'GET' ? held.get(path) : undefined
-    if (kept && kept.token === usedToken && kept.text === text) kept.data = data
+    if (kept && kept.token === usedToken && kept.text === text && getOrder.get(path) === order) {
+      kept.data = data
+      kept.validatedAt = Date.now()
+      kept.writeVersion = versionAtStart
+    }
     return data as T
   }
 
@@ -298,7 +338,7 @@ export function createApi(opts: ApiOptions) {
       return opts.baseUrl + '/api/mobile/conversation-tools/' + enc(token)
     },
 
-    bots: () => request<BotList>('GET', '/api/mobile/bots'),
+    bots: (forBadge = false) => readList<BotList>('/api/mobile/bots', forBadge),
     setPins: (keys: string[]) => request<{ pins: string[] }>('PUT', '/api/mobile/pins', { keys }),
     renameBot: (key: string, name: string) => request<{ name: string | null }>('PATCH', '/api/mobile/bots', { key, name }),
     /** Runs the framework's setup inside the bot, so it can take most of a minute. Under Cloudflare's 100s. */
@@ -336,7 +376,8 @@ export function createApi(opts: ApiOptions) {
     wakeChat: (key: string) =>
       request<{ status: 'running' | 'starting' }>('POST', `/api/mobile/chats/${enc(key)}/wake`, undefined, undefined, 45_000),
     /** POST /api/mobile/chats/<key>/attachments — a photo or file (10 MB max), with an optional caption. */
-    sendChatFile: async (key: string, file: PickedFile, caption: string, batch?: { id: string; hold: boolean }, session?: string) => {
+    /** `sendId` (X-Send-Id): the same on a retry, so the server never takes the file twice. */
+    sendChatFile: async (key: string, file: PickedFile, caption: string, batch?: { id: string; hold: boolean; index?: number }, session?: string, sendId?: string) => {
       if (key.startsWith('coding_workspace:')) {
         const name = file.name.slice(0, 255)
         const text = codingAttachmentText(caption, name)
@@ -359,7 +400,7 @@ export function createApi(opts: ApiOptions) {
         }
         if (opts.getToken() !== token) throw new ApiError(401, 'unauthorized', t(FRIENDLY.unauthorized))
         const result = await request<SendChatResult>('POST', `/api/mobile/chats/${enc(key)}/messages`, {
-          text, codingAttachment: { path: saved.path, name, receipt: saved.receipt }, session,
+          text, codingAttachment: { path: saved.path, name, receipt: saved.receipt }, session, ...(sendId ? { sendId } : {}),
         })
         delete file.codingUpload
         return { ...result, codingAttachmentPath: saved.path }
@@ -373,8 +414,9 @@ export function createApi(opts: ApiOptions) {
       if (batch) {
         form.append('batch', batch.id)
         if (batch.hold) form.append('hold', '1')
+        if (batch.index !== undefined) form.append('batchIndex', String(batch.index))
       }
-      return request<SendChatResult>('POST', `/api/mobile/chats/${enc(key)}/attachments`, form, true, uploadTimeoutMs(file.size ?? read))
+      return request<SendChatResult>('POST', `/api/mobile/chats/${enc(key)}/attachments`, form, true, uploadTimeoutMs(file.size ?? read), sendId ? { 'X-Send-Id': sendId } : undefined)
     },
 
     /** GET /api/mobile/file-bots — the user's file bots. */
@@ -424,9 +466,9 @@ export function createApi(opts: ApiOptions) {
       request<{ url: string; name: string; expiresAt: string }>('POST', `/api/mobile/chats/${enc(key)}/bot-file`, group ? { path, group } : { path }),
 
     setGroupRead,
-    groups: async () => {
+    groups: async (forBadge = false) => {
       const token = opts.getToken()
-      const result = await request<{ groups: GroupListItem[] }>('GET', '/api/mobile/groups')
+      const result = await readList<{ groups: GroupListItem[] }>('/api/mobile/groups', forBadge)
       if (token && opts.getToken() === token && Array.isArray(result.groups)) opts.onGroupList?.(result.groups, setGroupRead)
       return result
     },
@@ -449,7 +491,7 @@ export function createApi(opts: ApiOptions) {
       request<{ ok: true }>('DELETE', `/api/mobile/groups/${enc(id)}/queued/${enc(messageId)}`),
     /** POST /api/mobile/groups/<id>/attachments — a photo or file for the group, with an optional message. */
     /** Up to 10 files in one group message: the bots get them all in one turn. */
-    sendGroupFiles: async (id: string, files: PickedFile[], caption: string) => {
+    sendGroupFiles: async (id: string, files: PickedFile[], caption: string, sendId?: string) => {
       const form = new FormData()
       const sizes: (number | null)[] = []
       for (const file of files) {
@@ -458,7 +500,17 @@ export function createApi(opts: ApiOptions) {
       }
       if (caption) form.append('message', caption)
       const size = sizes.some((n) => n === null) ? null : sizes.reduce<number>((n, f) => n + (f ?? 0), 0)
-      return request<{ turnId: string }>('POST', `/api/mobile/groups/${enc(id)}/attachments`, form, true, uploadTimeoutMs(size))
+      return request<{ turnId?: string; replayed?: boolean }>('POST', `/api/mobile/groups/${enc(id)}/attachments`, form, true, uploadTimeoutMs(size), sendId ? { 'X-Send-Id': sendId } : undefined)
+    },
+    /** Ask for every receipt before treating any absent ID as missing. */
+    sendStatuses: async (target: { chat: string } | { group: string }, ids: string[]) => {
+      const sends: Record<string, 'sent' | 'in_doubt'> = {}
+      for (let start = 0; start < ids.length; start += MAX_RECEIPTS_PER_REQUEST) {
+        const batch = ids.slice(start, start + MAX_RECEIPTS_PER_REQUEST)
+        const result = await request<{ sends: typeof sends }>('POST', '/api/mobile/sends', { ...target, ids: batch })
+        Object.assign(sends, result.sends)
+      }
+      return sends
     },
     /** POST /api/mobile/groups/<id>/session — start a new chat: the bots start afresh and the screen clears. */
     /** `previousId`: the conversation just left, to undo (servers from 2026-11-19; null when it was empty). */

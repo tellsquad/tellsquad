@@ -6,7 +6,7 @@ import { router, useFocusEffect, useLocalSearchParams } from 'expo-router'
 import { useApi } from '../../src/auth'
 import { ConversationActions } from '../../src/ConversationActions'
 import { groupConversationLines } from '../../src/conversationText'
-import { ApiError, newSendId } from '../../src/api'
+import { ApiError, newSendId, sendOutcomeUncertain } from '../../src/api'
 import { DesktopChatShell, useDesktopSplit } from '../../src/DesktopShell'
 import { errorMessage, useFocusPolling, useNow } from '../../src/hooks'
 import { readCache, writeCache } from '../../src/cache'
@@ -24,7 +24,7 @@ import { markGroupSeen, recordGroupRead, retryGroupRead } from '../../src/groupS
 import { usePalette, useTextColor } from '../../src/theme'
 import { use24HourClock } from '../../src/preferences'
 import { useDraft } from '../../src/drafts'
-import { journalEnd, journalLeftovers, journalStart, stillUnsent } from '../../src/sendJournal'
+import { beginReceipt, idsToAsk, journalDrop, journalEnd, journalLetGo, journalPeek, journalStart, reconcileUnsent, recoverQueue, recoverReceipt, restoreFailure, retryable, tooOldToRetry, waitForReceipt, withSendIds, type Checkable, type ReceiptCheck, type SendStatuses } from '../../src/sendJournal'
 import { Avatar, Banner, GroupAvatar, SmallButton } from '../../src/ui'
 import { ActionSheet, type SheetOption } from '../../src/ActionSheet'
 import { handleLine, PersonAvatar } from '../../src/friendsUi'
@@ -51,10 +51,10 @@ import { GalleryProvider } from '../../src/gallery'
 const isUuidLike = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
 
 /** A send that failed, with the server message ids that already existed when it was sent. */
-type FailedSend = GroupMessage & { seen: string[]; sendId?: string }
+type FailedSend = GroupMessage & Checkable
 /** Typed while the bots were still answering: sent in order once they finish. */
 /** `files`: sent together in one turn (`file`: one, as queued by an older version). */
-type QueuedSend = GroupMessage & { file?: PickedFile; files?: PickedFile[]; caption?: string; localUri?: string; failed?: string; sendId?: string }
+type QueuedSend = GroupMessage & ReceiptCheck & { file?: PickedFile; files?: PickedFile[]; caption?: string; localUri?: string; failed?: string; conv?: string }
 
 const queuedFiles = (q: QueuedSend): PickedFile[] => q.files ?? (q.file ? [q.file] : [])
 
@@ -102,11 +102,27 @@ export default function GroupScreen() {
   // Messages that did not reach the server, kept apart from the polled transcript
   // so they stay on screen with a retry until resent.
   // Kept on the phone too, so leaving the chat or an update restart does not lose them.
-  const [failedLocal, setFailedLocal] = useState<FailedSend[]>(() => readCache<FailedSend[]>(`gfailed:${id}`) ?? [])
-  useEffect(() => writeCache(`gfailed:${id}`, failedLocal), [id, failedLocal])
+  const [failedLocal, setFailedLocal] = useState<FailedSend[]>(() => retryable(readCache<FailedSend[]>(`gfailed:${id}`) ?? []).map(restoreFailure))
+  const failedNow = useRef(failedLocal)
+  failedNow.current = failedLocal
+  useEffect(() => void writeCache(`gfailed:${id}`, failedLocal), [id, failedLocal])
   // Kept on the phone like failed sends, so leaving the chat does not lose them.
-  const [queue, setQueue] = useState<QueuedSend[]>(() => readCache<QueuedSend[]>(`gqueue:${id}`) ?? [])
-  useEffect(() => writeCache(`gqueue:${id}`, queue), [id, queue])
+  // Saved entries from an older app version get their send id now, written at once, so one that goes
+  // out before the next save cannot get a different id after a crash; ones too old to retry go.
+  const [queue, setQueue] = useState<QueuedSend[]>(() => {
+    const cached = readCache<QueuedSend[]>(`gqueue:${id}`) ?? []
+    const saved = withSendIds(cached.map((item) => item.failed ? restoreFailure(item) : item), newSendId)
+    writeCache(`gqueue:${id}`, saved)
+    return saved
+  })
+  // Read by a load, which settles sends the app was closed on against these.
+  /** Files put back in the composer after an upload got no answer, with that upload's send id: sent again as they are, they keep it. */
+  const putBack = useRef<{ uris: string; caption: string; sendId: string } | null>(null)
+  const queueNow = useRef(queue)
+  queueNow.current = queue
+  /** The conversation the newest load showed: a server check that answers after New chat leaves it alone. */
+  const convNow = useRef<string | null | undefined>(undefined)
+  useEffect(() => void writeCache(`gqueue:${id}`, queue), [id, queue])
   // A send from an earlier visit that fails while this one is open lands here.
   useEffect(
     () =>
@@ -170,18 +186,75 @@ export default function GroupScreen() {
       // one that landed after all loses its Retry (it would send a second copy); one the server never got shows as not sent.
       if (mounted.current) {
         let back: FailedSend[] = []
+        let interrupted: QueuedSend[] = []
         const scope = `${id} ${r.conversationId ?? ''}`
+        let noted: string[] = []
+        let notedFiles: string[] = []
+        let settled = false
+        convNow.current = r.conversationId
         if (journalChecked.current !== scope) {
-          const took = journalLeftovers<FailedSend & { conv?: string }>(`group:${id}`, (item) => !item.conv || item.conv === r.conversationId)
-          if (!took.waiting) journalChecked.current = scope
-          back = took.left.map((e) => e.item)
+          // Looked at, not taken: dropped below once what is made of them is saved.
+          const took = journalPeek<FailedSend & { conv?: string; queueId?: string | null }>(`group:${id}`, (item) => !item.conv || item.conv === r.conversationId)
+          // Photos and files the app was closed on while they uploaded (phones only).
+          const tookFiles = journalPeek<QueuedSend>(`gfiles:${id}`, (item) => !item.conv || item.conv === r.conversationId)
+          settled = !took.waiting && !tookFiles.waiting
+          noted = took.left.map((e) => e.id)
+          // One waiting in this composer keeps its note: it is not saved anywhere else.
+          notedFiles = tookFiles.left.filter((e) => !e.item.sendId || e.item.sendId !== putBack.current?.sendId).map((e) => e.id)
+          const queued = readCache<QueuedSend[]>(`gqueue:${id}`) ?? []
+          for (const { item } of took.left) {
+            const queuedCopy = queued.find((q) => item.sendId && q.sendId === item.sendId)
+            // Before queueId was recorded, an interrupted text with later work
+            // waiting must be settled first as well.
+            const olderQueueHead = item.queueId === undefined && item.sendId && queued.length > 0 &&
+              !failedNow.current.some((f) => f.id === item.id)
+            if (queuedCopy || item.queueId || olderQueueHead) {
+              const { seen: _seen, ...line } = item
+              interrupted.push(queuedCopy ?? { ...line, id: item.queueId ?? item.id, status: 'pending' })
+            } else back.push(recoverReceipt(item))
+          }
+          interrupted.push(...tookFiles.left.filter((e) => notedFiles.includes(e.id)).map((e) => e.item))
         }
+        // The server's word on sends with an id (src/sendJournal.ts); words on screen only for older ones.
+        const queriedAt = Date.now()
+        const asked = idsToAsk([...failedNow.current, ...back], queriedAt)
+        const checkingQueue = queueNow.current.filter((item) => item.failed)
+        const queueIds = new Set(idsToAsk(checkingQueue, queriedAt))
+        const interruptedIds = interrupted.flatMap((item) => (item.sendId ? [item.sendId] : []))
+        const toAsk = [...new Set([...asked, ...queueIds, ...interruptedIds])]
+        const statuses: SendStatuses | null = toAsk.length ? await api.sendStatuses({ group: id }, toAsk).catch(() => null) : {}
+        // Left, a New chat begun, or overtaken by a newer load while asking: the notes stay for next time.
+        if (!mounted.current || convNow.current !== r.conversationId || seq < freshFrom.current) return true
         // A text line's server copy has the same words and no file (a file's caption is not it).
         const mine = r.messages.filter((m) => isMine(m) && !m.attachmentName)
-        setFailedLocal((f) => stillUnsent(back.length ? [...f, ...back.filter((item) => !f.some((x) => x.id === item.id))] : f, mine, (item, m) => m.content.trim() === item.content.trim()))
+        const reservations = [...new Map([...checkingQueue, ...interrupted].map((item) => [item.sendId ?? item.id, item])).values()]
+          .filter((item) => item.sendId && !queuedFiles(item).length)
+          .map((item) => ({ ...item, seen: [] }))
+        const settle = (f: FailedSend[]) => {
+          const restored = back.filter((item) => !f.some((x) => x.id === item.id))
+          return retryable(reconcileUnsent([...f, ...restored], toAsk, statuses, mine,
+            (item, message) => message.content.trim() === item.content.trim(), queriedAt, reservations))
+        }
+        // Saved now, before the notes go (a state update may run later), so a crash in between loses nothing.
+        let savedAll = !back.length || writeCache(`gfailed:${id}`, settle(failedNow.current))
+        setFailedLocal(settle)
+        // Recover the interrupted queue head and recheck ambiguous sends before offering Retry.
+        if (interrupted.length || (queueIds.size && statuses)) {
+          const closed = t('group.closedMidSend')
+          const settleQueue = (q: QueuedSend[]) => recoverQueue(q, interrupted, queueIds, statuses, closed, queriedAt)
+          // Saved now, before the notes go.
+          if (!writeCache(`gqueue:${id}`, settleQueue(queueNow.current))) savedAll = false
+          setQueue(settleQueue)
+        }
+        // A save that did not happen keeps the notes, to be looked at again.
+        if (savedAll) {
+          journalDrop(`group:${id}`, noted)
+          journalDrop(`gfiles:${id}`, notedFiles)
+          if (settled) journalChecked.current = scope
+        }
       }
       setError(null)
-      setPolled(true)
+      setPolled(journalChecked.current === `${id} ${r.conversationId ?? ''}`)
       if (r.turn?.running) setStarting(false)
     } catch (e) {
       // A newer load already answered: this failure is old news, and says nothing to the poller.
@@ -229,20 +302,29 @@ export default function GroupScreen() {
   const sendText = (...args: Parameters<typeof sendTextNow>) => withUpdateHold(() => sendTextNow(...args))
   /** A queued message that did not go: back to the front, either to wait (bots busy) or to retry. */
   const requeue = (item: QueuedSend, e: unknown, text?: string) => {
-    const busy = e instanceof ApiError && e.status === 409
+    // In doubt is not busy: it waits for the person, never for an automatic retry.
+    const busy = e instanceof ApiError && e.status === 409 && e.code !== 'send_in_doubt'
     if (busy) {
       // Someone else's turn is running: wait for it, polling fast, instead of trying again at once.
       armStarting()
     }
-    const back = { ...item, failed: busy ? undefined : (text ?? errorMessage(e)) }
-    if (mounted.current) setQueue((q) => [back, ...q])
-    else lateQueue(back)
+    // No answer, or the server cannot say: it may have arrived, so it is asked about on later loads.
+    const unsure = sendOutcomeUncertain(e)
+    const back = { ...item, failed: busy ? undefined : (text ?? errorMessage(e)), doubt: unsure && !!item.sendId, recheckComplete: !unsure }
+    if (mounted.current) {
+      // Saved now, not on the next render: the note of its upload ends right after this.
+      const saved = writeCache(`gqueue:${id}`, [back, ...(readCache<QueuedSend[]>(`gqueue:${id}`) ?? []).filter((x) => x.id !== back.id)])
+      setQueue((q) => [back, ...q.filter((x) => x.id !== back.id)])
+      return saved
+    }
+    return lateQueue(back)
   }
   /** Back into the queue after this screen closed: the chat if it is open again, else its saved copy. */
   const lateQueue = (item: QueuedSend) => {
-    if (!deliverLateSend(`group:${id}`, { kind: 'queued', item })) {
-      writeCache(`gqueue:${id}`, [item, ...(readCache<QueuedSend[]>(`gqueue:${id}`) ?? [])])
-    }
+    item = { ...item, doubt: !!item.sendId && (item.doubt || false) }
+    // Handed to a reopened screen it is saved on its next render, so it counts as not saved yet.
+    if (deliverLateSend(`group:${id}`, { kind: 'queued', item })) return false
+    return writeCache(`gqueue:${id}`, [item, ...(readCache<QueuedSend[]>(`gqueue:${id}`) ?? []).filter((x) => x.id !== item.id)])
   }
 
   // Translated here: inside sendTextNow `t` is the text being sent.
@@ -256,9 +338,10 @@ export default function GroupScreen() {
     // Kept outside this screen, so leaving and coming back while it goes still shows it.
     const line: Outgoing = { id: `local-${Date.now()}`, speakerKind: 'user', speakerMemberId: null, speakerName: 'You', content: t, status: 'pending', turnId: null, hop: 0, attachmentUrl: null, attachmentName: null, createdAt: new Date().toISOString(), localUri: '', knownIds: seen, sendId }
     addInFlight(flightKey, line.id, line)
-    // Noted on the phone until it ends, so the app being closed on it does not lose it (src/sendJournal.ts).
-    // Only once the group's lines are known: without them an older line with the same words would pass for this one.
-    if (data) journalStart<FailedSend>(`group:${id}`, line.id, { ...line, localUri: undefined, knownIds: undefined, status: 'error', seen: [...seen], conv: conversationId ?? undefined } as unknown as FailedSend)
+    const { localUri: _uri, knownIds: _known, ...savedLine } = line
+    const failed: FailedSend = { ...savedLine, status: 'error', seen: [...seen] }
+    journalStart(`group:${id}`, line.id, { ...failed, conv: conversationId ?? undefined, queueId: queued?.id ?? null })
+    let saved = true
     // Taken by the server: kept on the list (no longer holding the queue) until a load shows its copy.
     let took = false
     const landedHere = () => {
@@ -274,17 +357,15 @@ export default function GroupScreen() {
       setError(null)
       await load()
     }
-    const fail = (msg: string) => {
-      const now = new Date().toISOString()
-      const failed: FailedSend = { id: `local-${Date.now()}`, speakerKind: 'user', speakerMemberId: null, speakerName: 'You', content: t, status: 'error', turnId: null, hop: 0, attachmentUrl: null, attachmentName: null, createdAt: now, seen: [...seen], sendId }
-      // Settled after the chat was closed: straight into the saved copy.
+    const fail = (msg: string, doubt = false) => {
+      const failedSend = { ...failed, doubt, recheckComplete: !doubt }
       if (!mounted.current) {
-        if (!deliverLateSend(`group:${id}`, { kind: 'failed', item: failed })) {
-          writeCache(`gfailed:${id}`, [...(readCache<FailedSend[]>(`gfailed:${id}`) ?? []), failed])
-        }
+        saved = !deliverLateSend(`group:${id}`, { kind: 'failed', item: failedSend }) &&
+          writeCache(`gfailed:${id}`, [...(readCache<FailedSend[]>(`gfailed:${id}`) ?? []), failedSend])
         return
       }
-      setFailedLocal((f) => [...f, failed])
+      saved = writeCache(`gfailed:${id}`, [...failedNow.current, failedSend])
+      setFailedLocal((f) => [...f, failedSend])
       setError(msg)
     }
     try {
@@ -301,36 +382,34 @@ export default function GroupScreen() {
       await started(r.noBots === true || r.queued === true)
     } catch (e) {
       if (queued && !(e instanceof ApiError && e.status === 0)) {
-        requeue({ ...queued, sendId }, e)
+        saved = requeue({ ...queued, sendId }, e)
         return
       }
       // Busy after all (a server without the waiting line, or a New chat being set up): it waits
       // here and goes when the bots finish, as before.
-      if (!queued && e instanceof ApiError && e.status === 409 && mounted.current) {
-        setQueue((q) => [...q, { ...queuedItem(`local-q-${Date.now()}`, t, []), sendId }])
+      if (!queued && e instanceof ApiError && e.status === 409 && e.code !== 'send_in_doubt' && mounted.current) {
+        saved = requeue({ ...queuedItem(`local-q-${Date.now()}`, t, []), sendId }, e)
         return
       }
       // No answer at all may still mean the turn started; look before offering a resend.
       if (e instanceof ApiError && e.status === 0) {
-        const landed = await api
-          .groupMessages(id)
-          .then((r) => r.messages.some((m) => isMine(m) && m.content === t && !seen.has(m.id)))
-          .catch(() => null)
-        if (landed) {
+        const statuses = await api.sendStatuses({ group: id }, [sendId]).catch(() => null)
+        if (statuses?.[sendId] === 'sent') {
           landedHere()
           await started()
           return
         }
-        const msg = landed === null ? unconfirmedText : errorMessage(e)
+        const msg = statuses === null ? unconfirmedText : errorMessage(e)
         // A queued message keeps its place (and holds back the ones after it) until retried or cancelled.
-        if (queued) requeue({ ...queued, sendId }, e, msg)
-        else fail(msg)
+        if (queued) saved = requeue({ ...queued, sendId }, e, msg)
+        else fail(msg, true)
         return
       }
-      fail(errorMessage(e))
+      fail(errorMessage(e), sendOutcomeUncertain(e))
     } finally {
       if (!took) removeInFlight(flightKey, line.id)
-      journalEnd(`group:${id}`, line.id)
+      if (saved) journalEnd(`group:${id}`, line.id)
+      else journalLetGo(line.id)
       setSending(false)
     }
   }
@@ -396,7 +475,7 @@ export default function GroupScreen() {
 
   // Held until it settles, even if the screen closes meanwhile (no update restart mid-send).
   const sendFile = (...args: Parameters<typeof sendFileNow>) => withUpdateHold(() => sendFileNow(...args))
-  const sendFileNow = async (files: PickedFile[], caption: string, queued?: QueuedSend) => {
+  const sendFileNow = async (files: PickedFile[], caption: string, queued?: QueuedSend, sendId: string = queued?.sendId ?? newSendId()) => {
     // The notice is about the draft: a queued send from earlier leaves it.
     if (!queued) setNotice(null)
     setSending(true)
@@ -424,10 +503,23 @@ export default function GroupScreen() {
         knownIds,
       }))
     for (const l of lines) addInFlight(flightKey, l.id, l)
+    // Noted on the phone until it settles, so closing the app mid-upload cannot lose it: the next
+    // load asks the server by its send id and puts it back in the queue if it never arrived. Not
+    // in the Mac app, where a picked file is a page-only address gone with the window.
+    const noted = Platform.OS !== 'web'
+    if (noted) journalStart<QueuedSend>(`gfiles:${id}`, sendId, { ...(queued ?? queuedItem(`local-q-${now}`, caption, files)), sendId, failed: undefined, doubt: undefined, conv: data?.conversationId ?? undefined })
     let took = false
+    let keptNote = false
     try {
-      const r = await api.sendGroupFiles(id, files, caption)
+      const r = await api.sendGroupFiles(id, files, caption, sendId)
       took = true
+      if (r.replayed) {
+        // Sent before (its answer was lost): already in the group, so no second copy on screen.
+        for (const l of lines) removeInFlight(flightKey, l.id)
+        setError(null)
+        await load()
+        return
+      }
       for (const l of lines) markLanded(flightKey, l.id)
       if (r.turnId) for (const file of files) sentTurnFiles.current.set(turnFileKey(r.turnId, file.name.slice(0, 255)), file.uri)
       freshFrom.current = loadSeq.current + 1
@@ -436,21 +528,44 @@ export default function GroupScreen() {
       await load()
     } catch (e) {
       if (queued) {
-        requeue(queued, e)
+        // Not saved (or handed to a reopened screen): the upload's note stays until it is.
+        if (!requeue({ ...queued, sendId }, e)) keptNote = true
         return
+      }
+      // No answer: the server says whether it took the upload (by its send id) before anything is put back.
+      if (e instanceof ApiError && e.status === 0) {
+        const st = await api.sendStatuses({ group: id }, [sendId]).then((x) => x[sendId]).catch(() => undefined)
+        if (st === 'sent') {
+          took = true
+          for (const l of lines) markLanded(flightKey, l.id)
+          setError(null)
+          await load()
+          return
+        }
       }
       const msg = e instanceof ApiError && e.status === 0 ? t('group.noConnectionFile') : errorMessage(e)
       // The chat was closed meanwhile, so there is no composer to put them back in: they
       // wait in the chat's queue with a retry instead of being lost.
       if (!mounted.current) {
-        lateQueue({ ...queuedItem(`local-q-${Date.now()}`, caption, files), failed: msg })
+        if (!lateQueue({ ...queuedItem(`local-q-${Date.now()}`, caption, files), sendId, failed: msg, doubt: sendOutcomeUncertain(e), recheckComplete: !sendOutcomeUncertain(e) })) keptNote = true
         return
       }
-      // Nothing is lost: the files and the message go back into the composer.
+      // Nothing is lost: the files and the message go back into the composer, keeping this send id
+      // (it may have arrived after all), unless the server refused it outright.
+      // The same files and words sent again keep this id whatever the answer was: after a refusal the
+      // server has let it go, so it is simply new again, and after a busy or rate-limit answer to a retry
+      // it may still be the first attempt's id, which must not be sent twice.
+      putBack.current = { uris: files.map((f) => f.uri).join('\n'), caption, sendId }
+      // Its note stays while the files wait in the composer (unless the server refused them outright):
+      // closed now, the next start, or this group opened again, puts them in the queue.
+      const refused = e instanceof ApiError && e.status >= 400 && e.status < 500 && e.code !== 'send_in_doubt' && e.status !== 429 && e.status !== 409
+      if (!refused) keptNote = true
       setPending(files)
       setText((cur) => cur || caption)
       if (!(e instanceof ApiError && e.status === 401)) setError(msg)
     } finally {
+      if (noted && !keptNote) journalEnd(`gfiles:${id}`, sendId)
+      else if (keptNote) journalLetGo(sendId)
       if (!took) for (const l of lines) removeInFlight(flightKey, l.id)
       setSending(false)
     }
@@ -487,7 +602,9 @@ export default function GroupScreen() {
   const replyFor = (message: GroupMessage) => setReplyTo(groupQuoteTarget(message))
 
   // A message waiting its turn. Several files show as one line (the first picture, the text or a count).
+  // A send id from the moment it is queued: the saved queue and any note of its upload share it.
   const queuedItem = (itemId: string, caption: string, files: PickedFile[], at = Date.now()): QueuedSend => ({
+    sendId: newSendId(),
     id: itemId,
     speakerKind: 'user',
     speakerMemberId: null,
@@ -501,6 +618,28 @@ export default function GroupScreen() {
     createdAt: new Date(at).toISOString(),
     ...(files.length ? { files, caption, localUri: files[0].uri } : {}),
   })
+
+  /**
+   * The send id for files sent from the composer: the one they had if they are the very files (and
+   * words) that were put back after an upload got no answer, so the server takes them once. Anything
+   * else is a new message, and the put-back note is let go.
+   */
+  const putBackId = (files: PickedFile[], caption: string): { again?: string; old?: string } => {
+    const kept = putBack.current
+    putBack.current = null
+    if (!kept) return {}
+    if (kept.uris === files.map((f) => f.uri).join('\n') && kept.caption.trim() === caption.trim() && !tooOldToRetry(kept.sendId)) return { again: kept.sendId, old: kept.sendId }
+    // A new message now: the old upload's note ends once these files are held by the new send or queue.
+    return { old: kept.sendId }
+  }
+  // Put-back files taken out of the composer (or replaced): that upload is given up, and so is its note.
+  useEffect(() => {
+    const kept = putBack.current
+    if (kept && kept.uris !== pending.map((f) => f.uri).join('\n')) {
+      putBack.current = null
+      journalEnd(`gfiles:${id}`, kept.sendId)
+    }
+  }, [pending, id])
 
   const send = () => {
     const typed = text.trim()
@@ -518,14 +657,24 @@ export default function GroupScreen() {
       return
     }
     if (sending || goingOut > 0 || running || resetting || continuing || queue.length > 0) {
-      setQueue((q) => [...q, queuedItem(`local-q-${Date.now()}`, quoted(typed), pending)])
+      const { again, old } = putBackId(pending, quoted(typed))
+      const item = { ...queuedItem(`local-q-${Date.now()}`, quoted(typed), pending), ...(again ? { sendId: again } : {}) }
+      // The queue holds it now (saved at once), so its upload note can go.
+      const saved = writeCache(`gqueue:${id}`, [...(readCache<QueuedSend[]>(`gqueue:${id}`) ?? []), item])
+      // Not saved: the note stays, and recovery skips it while the same id waits in the queue.
+      if (old && saved) journalEnd(`gfiles:${id}`, old)
+      setQueue((q) => [...q, item])
       setPending([])
       setText('')
       setReplyTo(null)
       return
     }
     if (pending.length) {
-      void sendFile(pending, quoted(typed))
+      // The same files that were put back go with the id they had, so the server takes them once.
+      const { again, old } = putBackId(pending, quoted(typed))
+      // The new send notes its files at once (sendFileNow), so the old note can go after it starts.
+      void sendFile(pending, quoted(typed), undefined, again)
+      if (old && old !== again) journalEnd(`gfiles:${id}`, old)
       setReplyTo(null)
       return
     }
@@ -554,6 +703,7 @@ export default function GroupScreen() {
     if (!polled || sending || goingOut > 0 || running || resetting || continuing || queue.length === 0 || queue[0].failed) return
     const [next, ...rest] = queue
     setQueue(rest)
+    if (tooOldToRetry(next.sendId)) return
     const files = queuedFiles(next)
     if (files.length) void sendFile(files, next.caption ?? (next.content === next.attachmentName ? '' : next.content), next)
     else void sendText(next.content, next)
@@ -598,9 +748,12 @@ export default function GroupScreen() {
     ])
 
   const retry = (m: FailedSend) => {
+    if (waitForReceipt(m)) return
     // Said, not ignored: a tap that does nothing reads as a broken button.
     if (sending || goingOut > 0 || running) return toast(t('group.retryBusy'))
     setFailedLocal((f) => f.filter((x) => x.id !== m.id))
+    // Too old for the server to still know it: offered no more (it may be a second copy).
+    if (tooOldToRetry(m.sendId)) return
     void sendText(m.content, undefined, m.sendId)
   }
 
@@ -626,7 +779,7 @@ export default function GroupScreen() {
       // If it failed, the earlier screen put the conversation back in the saved copies: take them.
       const saved = readCache<GroupTranscript>(`group:${id}`)
       if (saved) setData(saved)
-      setFailedLocal(readCache<FailedSend[]>(`gfailed:${id}`) ?? [])
+      setFailedLocal(retryable(readCache<FailedSend[]>(`gfailed:${id}`) ?? []).map(restoreFailure))
       freshFrom.current = loadSeq.current + 1
       setResetting(false)
       void load()
@@ -1028,7 +1181,8 @@ export default function GroupScreen() {
               failed={item.status === 'error'}
               typing={!mine && (item.status === 'pending' || item.status === 'streaming')}
               time={clockTime(item.createdAt)}
-              onRetry={'seen' in item ? () => live.current.retry(item as FailedSend) : undefined}
+              onRetry={'seen' in item && !waitForReceipt(item as FailedSend) ? () => live.current.retry(item as FailedSend) : undefined}
+              failureNotice={'seen' in item && waitForReceipt(item as FailedSend) ? t('error.sendInDoubt') : undefined}
               chatKey={!mine && m?.key.startsWith('instance:') ? m.key : undefined}
               fileGroup={id}
               localUri={
@@ -1044,14 +1198,16 @@ export default function GroupScreen() {
                 mine && item.status === 'queued'
                   ? t('group.queuedFinish')
                   : mine && queue.some((q) => q.id === item.id)
-                    ? (item as QueuedSend).failed
+                    ? waitForReceipt(item as QueuedSend)
+                      ? t('error.sendInDoubt')
+                      : (item as QueuedSend).failed
                       ? t('group.notSent', { reason: (item as QueuedSend).failed ?? '' })
                       : t('group.queuedFinish')
                     : null
               }
               onCancel={() => (item.status === 'queued' ? void live.current.cancelServerQueued(item.id) : setQueue((q) => q.filter((x) => x.id !== item.id)))}
               onWithdraw={mine && isUuidLike(item.id) && item.status !== 'queued' && item.status !== 'pending' && item.status !== 'streaming' ? () => live.current.withdraw(item.id) : undefined}
-              onRetryQueued={(item as QueuedSend).failed ? () => setQueue((q) => q.map((x) => (x.id === item.id ? { ...x, failed: undefined } : x))) : undefined}
+              onRetryQueued={(item as QueuedSend).failed && !waitForReceipt(item as QueuedSend) ? () => setQueue((q) => q.map((x) => (x.id === item.id ? { ...beginReceipt(x), failed: undefined } : x))) : undefined}
               mentions={mentionNames}
               groupFirst={edges.first}
               groupLast={edges.last}

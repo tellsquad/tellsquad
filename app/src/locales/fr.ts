@@ -1,6 +1,7 @@
 import type { Messages } from './en'
 
 export const fr: Messages = {
+  'chat.openReport': 'Ouvrir le rapport',
   'conversation.actions': 'Actions de la conversation',
   'conversation.share': 'Partager la conversation',
   'conversation.export': 'Exporter la transcription',
@@ -195,6 +196,8 @@ export const fr: Messages = {
   'error.signInExpired': 'La connexion a expiré, réessayez.',
   'error.rateLimited': 'Trop de requêtes. Patientez un instant et réessayez.',
   'error.notFound': 'Introuvable. Il a peut-être été supprimé.',
+  'error.sendInDoubt': 'Ce message a peut-être déjà été envoyé. Vérifiez la discussion avant de le renvoyer.',
+  'error.incompleteFileBatch': 'L’envoi de ce lot de fichiers a été interrompu. Joignez à nouveau les fichiers pour les envoyer ensemble.',
   'error.signedOut': 'Vous avez été déconnecté.',
   'error.messageTooLong': 'Ce message est trop long.',
   'error.noWebhook': 'Ce bot n’a pas d’URL de webhook, il ne peut donc pas recevoir de messages.',
@@ -878,6 +881,7 @@ export const fr: Messages = {
   'group.notSent': 'Non envoyé : {reason}',
   'group.queuedFinish': 'Envoi quand les bots auront terminé',
   'group.unconfirmed': 'Impossible de confirmer l’envoi. Vérifiez la discussion avant de renvoyer.',
+  'group.closedMidSend': 'L’app s’est fermée avant l’envoi.',
   'group.retryBusy': 'Les bots répondent encore. Réessayez quand ils auront terminé.',
   'chat.composerLabel': 'Message',
   'common.stale': 'Actualisation impossible. Affichage des données enregistrées.',

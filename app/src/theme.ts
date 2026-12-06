@@ -149,8 +149,11 @@ export const darkPalette: Palette = {
   mutedBadge: '#54677a',
 }
 
-/** Inbox rows ignore the phone's font size past this much, so a large system font does not break their one-line layout. */
-export const CHAT_FONT_CAP = 1.15
+/**
+ * Inbox rows follow the phone's font size up to this much: the name and preview stay one line each
+ * (cut off with …) and the row grows taller. Past it, a row would show two or three letters of a name.
+ */
+export const CHAT_FONT_CAP = 1.6
 
 /**
  * Message text follows the phone's font size further than the inbox rows do: a person who set

@@ -123,9 +123,15 @@ class KeepaliveService : Service() {
     var backoff = MIN_BACKOFF_MS
     while (running) {
       val prefs = KeepalivePrefs(this)
-      val base = prefs.baseUrl
-      val token = prefs.token
-      if (base.isNullOrEmpty() || token.isNullOrEmpty()) break
+      if (prefs.baseUrl.isNullOrEmpty() || !prefs.hasToken) break
+      val (base, token) = prefs.session()
+      if (base.isNullOrEmpty()) break
+      if (token.isNullOrEmpty()) {
+        // Stored but the Keystore did not answer: try again rather than stop for good.
+        pause(backoff)
+        backoff = (backoff * 2).coerceAtMost(MAX_BACKOFF_MS)
+        continue
+      }
       try {
         val cursor = prefs.cursor
         val url = URL(base.trimEnd('/') + "/api/mobile/push/poll" + (if (cursor != null) "?after=" + Uri.encode(cursor) else ""))
@@ -140,7 +146,9 @@ class KeepaliveService : Service() {
         if (code == 401) {
           // Signed out elsewhere, or the token was revoked: stop for good.
           c.disconnect()
-          prefs.clear()
+          prefs.clearIf(token)
+          // A new sign-in saved meanwhile keeps the service going with the new token.
+          if (prefs.hasToken) continue
           break
         }
         if (code != 200) {

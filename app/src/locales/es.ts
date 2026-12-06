@@ -1,6 +1,7 @@
 import type { Messages } from './en'
 
 export const es: Messages = {
+  'chat.openReport': 'Abrir informe',
   'conversation.actions': 'Acciones de la conversación',
   'conversation.share': 'Compartir conversación',
   'conversation.export': 'Exportar transcripción',
@@ -195,6 +196,8 @@ export const es: Messages = {
   'error.signInExpired': 'El inicio de sesión caducó, inténtalo de nuevo.',
   'error.rateLimited': 'Demasiadas solicitudes. Espera un momento e inténtalo de nuevo.',
   'error.notFound': 'No se encontró. Puede que se haya eliminado.',
+  'error.sendInDoubt': 'Puede que ya se haya enviado. Revisa el chat antes de volver a enviarlo.',
+  'error.incompleteFileBatch': 'Se interrumpió el envío de este grupo de archivos. Vuelve a adjuntarlos para enviarlos juntos.',
   'error.signedOut': 'Se cerró tu sesión.',
   'error.messageTooLong': 'Ese mensaje es demasiado largo.',
   'error.noWebhook': 'Este bot no tiene una URL de webhook, así que no puede recibir mensajes.',
@@ -878,6 +881,7 @@ export const es: Messages = {
   'group.notSent': 'No enviado: {reason}',
   'group.queuedFinish': 'Se envía cuando los bots terminen',
   'group.unconfirmed': 'No se pudo confirmar el envío. Revisa el chat antes de volver a enviar.',
+  'group.closedMidSend': 'La app se cerró antes de enviarlo.',
   'group.retryBusy': 'Los bots siguen respondiendo. Inténtalo cuando terminen.',
   'chat.composerLabel': 'Mensaje',
   'common.stale': 'No se pudo actualizar. Se muestra lo guardado antes.',

@@ -146,7 +146,9 @@ function allowApiCalls() {
     }
     headers['Access-Control-Allow-Origin'] = [APP_ORIGIN]
     headers['Access-Control-Allow-Methods'] = ['GET, POST, PUT, PATCH, DELETE, OPTIONS']
-    headers['Access-Control-Allow-Headers'] = ['Authorization, Content-Type, Accept, If-None-Match']
+    // Every request header the app sets must be listed, or the engine blocks the call before it is sent
+    // (X-Send-Id: file uploads, so a retry is never taken twice).
+    headers['Access-Control-Allow-Headers'] = ['Authorization, Content-Type, Accept, If-None-Match, X-Send-Id']
     headers['Access-Control-Expose-Headers'] = ['Content-Disposition, Content-Length, Content-Type, ETag']
     headers['Access-Control-Max-Age'] = ['600']
     // The pre-check the engine sends before a call with a token: answer it ourselves.

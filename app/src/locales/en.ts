@@ -7,6 +7,7 @@
  * tn(key, n) picks the variant for n and fills `{count}`.
  */
 export const en = {
+  'chat.openReport': 'Open report',
   'conversation.actions': 'Conversation actions',
   'conversation.share': 'Share conversation',
   'conversation.export': 'Export transcript',
@@ -201,6 +202,8 @@ export const en = {
   'error.signInExpired': 'Sign-in expired, try again.',
   'error.rateLimited': 'Too many requests. Wait a moment and try again.',
   'error.notFound': 'Not found. It may have been deleted.',
+  'error.sendInDoubt': 'This may have been sent already. Check the chat before sending it again.',
+  'error.incompleteFileBatch': 'This file batch was interrupted. Attach the files again to send them together.',
   'error.signedOut': 'You were signed out.',
   'error.messageTooLong': 'That message is too long.',
   'error.noWebhook': 'This bot has no webhook URL, so it cannot receive messages.',
@@ -884,6 +887,7 @@ export const en = {
   'group.notSent': 'Not sent: {reason}',
   'group.queuedFinish': 'Sends when the bots finish',
   'group.unconfirmed': 'Couldn’t confirm it was sent. Check the chat before sending again.',
+  'group.closedMidSend': 'The app closed before this was sent.',
   'group.retryBusy': 'The bots are still answering. Try again when they finish.',
   'chat.composerLabel': 'Message',
   'common.stale': 'Couldn’t refresh. Showing what was saved earlier.',

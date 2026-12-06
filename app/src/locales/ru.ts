@@ -1,6 +1,7 @@
 import type { Messages } from './en'
 
 export const ru: Messages = {
+  'chat.openReport': 'Открыть отчёт',
   'conversation.actions': 'Действия с беседой',
   'conversation.share': 'Поделиться беседой',
   'conversation.export': 'Экспортировать переписку',
@@ -207,6 +208,8 @@ export const ru: Messages = {
   'error.signInExpired': 'Срок входа истёк, попробуйте ещё раз.',
   'error.rateLimited': 'Слишком много запросов. Подождите немного и повторите.',
   'error.notFound': 'Не найдено. Возможно, это удалено.',
+  'error.sendInDoubt': 'Возможно, это уже отправлено. Проверьте чат, прежде чем отправлять снова.',
+  'error.incompleteFileBatch': 'Отправка файлов прервалась. Прикрепите файлы заново, чтобы отправить их вместе.',
   'error.signedOut': 'Вы вышли из аккаунта.',
   'error.messageTooLong': 'Сообщение слишком длинное.',
   'error.noWebhook': 'У этого бота нет URL вебхука, поэтому он не может получать сообщения.',
@@ -918,6 +921,7 @@ export const ru: Messages = {
   'group.notSent': 'Не отправлено: {reason}',
   'group.queuedFinish': 'Отправится, когда боты закончат',
   'group.unconfirmed': 'Не удалось подтвердить отправку. Проверьте чат, прежде чем отправлять снова.',
+  'group.closedMidSend': 'Приложение закрылось до отправки.',
   'group.retryBusy': 'Боты ещё отвечают. Повторите, когда они закончат.',
   'chat.composerLabel': 'Сообщение',
   'common.stale': 'Не удалось обновить. Показаны сохранённые ранее данные.',

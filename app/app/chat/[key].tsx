@@ -21,10 +21,10 @@ import { clockTime, dayKey, dayLabel, sendingWord } from '../../src/format'
 import { usePalette } from '../../src/theme'
 import { use24HourClock } from '../../src/preferences'
 import { useDraft } from '../../src/drafts'
-import { journalEnd, journalLeftovers, journalStart, stillUnsent } from '../../src/sendJournal'
+import { idsToAsk, journalDrop, journalEnd, journalLetGo, journalPeek, journalStart, reconcileUnsent, recoverReceipt, restoreFailure, retryable, tooOldToRetry, waitForReceipt, withSendIds as withIds, type Checkable } from '../../src/sendJournal'
 import { Avatar, Banner, SmallButton } from '../../src/ui'
 import { WheelFlip } from '../../modules/wheel-flip'
-import { ApiError, friendlyMessage, codingAttachmentText, MAX_SEND_TEXT, newSendId } from '../../src/api'
+import { ApiError, friendlyMessage, codingAttachmentText, MAX_SEND_TEXT, newSendId, sendOutcomeUncertain } from '../../src/api'
 import { ActionSheet, type SheetOption } from '../../src/ActionSheet'
 import { toast } from '../../src/toast'
 import type { ChatCommand, ChatMessage, ChatTranscript, InboxBot, PickedFile, SessionItem } from '../../src/types'
@@ -57,7 +57,7 @@ const SLOW_REPLY_MS = 12_000
  * last takes them to the bot in one turn.
  */
 // `session`: the one it was typed in, which it goes to even if another is shown by then.
-type LocalMessage = ChatMessage & { file?: PickedFile; codingFile?: boolean; caption?: string; batch?: string; hold?: boolean; session?: string; sendId?: string }
+type LocalMessage = ChatMessage & { file?: PickedFile; codingFile?: boolean; caption?: string; batch?: string; hold?: boolean; batchIndex?: number; session?: string; sendId?: string }
 
 /** The server's copy of a line sent from here: same text, and the same file (or none). */
 function sameLine(server: ChatMessage, local: LocalMessage): boolean {
@@ -67,7 +67,9 @@ function sameLine(server: ChatMessage, local: LocalMessage): boolean {
   return path !== undefined && server.codingAttachmentPath === path
 }
 /** A send that failed, with the server message ids that already existed when it was sent. */
-type FailedSend = LocalMessage & { seen: string[] }
+type FailedSend = LocalMessage & Checkable & { incompleteBatch?: boolean }
+
+const withSendIds = <T extends { sendId?: string }>(list: T[]) => withIds(list, newSendId)
 
 export default function ChatScreen() {
   const params = useLocalSearchParams<{ key: string; name?: string; color?: string; letter?: string; status?: string; chattable?: string; type?: string; session?: string; focus?: string }>()
@@ -121,24 +123,54 @@ export default function ChatScreen() {
   // Messages that did not reach the server. Kept apart from `messages`, which every
   // poll replaces, so a failed message stays on screen with a retry until resent.
   // Saved per chat like the queue, so a failed photo keeps its retry after leaving the chat.
-  const [failedLocal, setFailedLocal] = useState<FailedSend[]>(() => readCache<FailedSend[]>(`failed:${key}`) ?? [])
-  useEffect(() => writeCache(`failed:${key}`, failedLocal), [key, failedLocal])
+  // Saved sends from an older app version get their send id now, before they can go out again;
+  // ones too old for the server to still know (src/sendJournal.ts) are no longer offered.
+  const [failedLocal, setFailedLocal] = useState<FailedSend[]>(() => retryable(readCache<FailedSend[]>(`failed:${key}`) ?? []).map(restoreFailure))
+  // Read by a load, which asks the server about these sends before it settles them.
+  const failedNow = useRef(failedLocal)
+  failedNow.current = failedLocal
+  useEffect(() => void writeCache(`failed:${key}`, failedLocal), [key, failedLocal])
   // A picked photo or file shown above the composer until Send.
   const [pending, setPending] = useState<PickedFile[]>([])
   // Typed while the bot was still answering: sent one by one once it is free.
   // Kept on the phone, so leaving the chat (or closing the app) does not lose them.
-  const [queue, setQueue] = useState<LocalMessage[]>(() => readCache<LocalMessage[]>(`queue:${key}`) ?? [])
-  useEffect(() => writeCache(`queue:${key}`, queue), [key, queue])
+  const [queue, setQueue] = useState<LocalMessage[]>(() => {
+    const saved = withSendIds(readCache<LocalMessage[]>(`queue:${key}`) ?? [])
+    // Written at once: a send that goes before the next save must not get a different id after a crash.
+    writeCache(`queue:${key}`, saved)
+    return saved
+  })
+  // Back in the queue AND on the phone at once: the send's journal note is let go right after, so
+  // the copy must not wait for the effect above (closing the app in between would lose it).
+  // False when the write failed: the caller then keeps the journal note. An attempt carries a new
+  // local id but its line's send id, so both are matched (never two copies of one send).
+  const sameSend = (a: LocalMessage, b: LocalMessage) => a.id === b.id || (!!a.sendId && a.sendId === b.sendId)
+  const requeueNow = (line: LocalMessage): boolean => {
+    const saved = writeCache(`queue:${key}`, [line, ...(readCache<LocalMessage[]>(`queue:${key}`) ?? []).filter((x) => !sameSend(x, line))])
+    setQueue((q) => [line, ...q.filter((x) => !sameSend(x, line))])
+    return saved
+  }
   useEffect(
     () =>
       onLateSend<LocalMessage | FailedSend>(key, (l) => {
         // Restored on coming back while it was sending: now a retry or queued line instead.
         setMessages((m) => m.filter((x) => x.id !== l.item.id))
         if (l.kind === 'failed') setFailedLocal((f) => [...f, l.item as FailedSend])
-        else setQueue((q) => [l.item, ...q])
+        else requeueNow(l.item as LocalMessage)
       }),
     [key],
   )
+  // A refused send from the screen this one replaced can be saved after the queue was read here
+  // but before the line above subscribed: take it from the saved copy now. Runs before the save
+  // below, so this screen's first write cannot overwrite it.
+  useEffect(() => {
+    const saved = readCache<LocalMessage[]>(`queue:${key}`) ?? []
+    setQueue((q) => {
+      const missing = saved.filter((c) => !q.some((x) => sameSend(x, c)))
+      return missing.length ? [...withSendIds(missing), ...q] : q
+    })
+  }, [key])
+  useEffect(() => void writeCache(`queue:${key}`, queue), [key, queue])
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
@@ -188,6 +220,8 @@ export default function ChatScreen() {
   const savedList = useRef<{ key: string | null; list: ChatMessage[] | null }>({ key: null, list: null })
   // The chat and session whose interrupted sends were last looked for.
   const journalChecked = useRef('')
+  /** The session the newest load showed: a server check that answers after it changed leaves things alone. */
+  const sessionNow = useRef<string | undefined>(undefined)
   const viewSessionRef = useRef(viewSession)
   viewSessionRef.current = viewSession
   const load = useCallback(async () => {
@@ -197,6 +231,7 @@ export default function ChatScreen() {
       const r = await api.chatMessages(key, asked)
       if (seq < freshFrom.current || shownSession.current !== asked) return
       setSession(r.session ?? null)
+      sessionNow.current = r.session?.id
       // Sent lines whose server copy is here now (also ones sent before leaving and coming back) are done.
       // Only an open screen clears it: a closed one's data is never drawn, so the open one would lose the line.
       if (!asked && mounted.current) pruneLanded<{ local: LocalMessage; seen: Set<string> }>(`chat:${key}`, (o) => r.messages.some((m) => m.role === 'user' && sameLine(m, o.local) && !o.seen.has(m.id)))
@@ -231,13 +266,30 @@ export default function ChatScreen() {
       if (!asked && mounted.current) {
         let back: FailedSend[] = []
         const scope = `${key} ${r.session?.id ?? ''}`
+        let noted: string[] = []
+        let settled = false
         if (journalChecked.current !== scope) {
-          const took = journalLeftovers<FailedSend>(`chat:${key}`, (item) => !item.session || item.session === r.session?.id)
-          if (!took.waiting) journalChecked.current = scope
-          back = took.left.map((e) => e.item)
+          // Looked at, not taken: dropped below once what is made of them is saved.
+          const took = journalPeek<FailedSend>(`chat:${key}`, (item) => !item.session || item.session === r.session?.id)
+          settled = !took.waiting
+          noted = took.left.map((e) => e.id)
+          back = took.left.map((e) => recoverReceipt(e.item))
         }
         const mine = r.messages.filter((m) => m.role === 'user')
-        setFailedLocal((f) => stillUnsent(back.length ? [...f, ...back.filter((item) => !f.some((x) => x.id === item.id))] : f, mine, (item, m) => sameLine(m, item) || sameLine(m, { ...item, content: item.content.trim() })))
+        // The server's word on sends with an id (src/sendJournal.ts); words on screen only for older ones.
+        const queriedAt = Date.now()
+        const askIds = idsToAsk([...failedNow.current, ...back], queriedAt)
+        const statuses = askIds.length ? await api.sendStatuses({ chat: key }, askIds).catch(() => null) : {}
+        // Left, moved to another session, or overtaken by a newer load while asking: the notes stay for next time.
+        if (!mounted.current || asked !== viewSessionRef.current || shownSession.current !== asked || seq < freshFrom.current || sessionNow.current !== r.session?.id) return true
+        const settle = (f: FailedSend[]) =>
+          retryable(reconcileUnsent(back.length ? [...f, ...back.filter((item) => !f.some((x) => x.id === item.id))] : f, askIds, statuses, mine, (item, m) => sameLine(m, item) || sameLine(m, { ...item, content: item.content.trim() }), queriedAt))
+        // Saved now, before the notes go (a state update may run later), so a crash in between loses nothing;
+        // a save that did not happen keeps the notes.
+        const saved = !back.length || writeCache(`failed:${key}`, settle(failedNow.current))
+        setFailedLocal(settle)
+        if (saved) journalDrop(`chat:${key}`, noted)
+        if (settled && saved) journalChecked.current = scope
       }
       const last = r.messages[r.messages.length - 1]
       // Waiting ends once the newest line is a reply that has settled.
@@ -389,11 +441,6 @@ export default function ChatScreen() {
     }, [key, viewSession, readUpTo, windowFocused]),
   )
 
-  /**
-   * Show `local` at once, run `call`, and on failure keep it with a retry. After
-   * a lost answer, `landed` looks for the line on the server before offering a
-   * resend: there is no idempotency key, so a blind retry would run twice.
-   */
   // Held until it settles, even if the screen closes meanwhile (no update restart mid-send).
   const submit = (...args: Parameters<typeof submitNow>) => withUpdateHold(() => submitNow(...args))
   // A line typed while the bot is answering goes to it at once, as on Telegram: the
@@ -405,20 +452,24 @@ export default function ChatScreen() {
   const submitNow = async (
     local: LocalMessage,
     call: () => Promise<{ replyMessageId: string | null; userMessageId?: string; codingAttachmentPath?: string; replayed?: true }>,
-    landed: (m: ChatMessage) => boolean,
   ) => {
     setSending(true)
     const seen = new Set(messages.map((m) => m.id))
-    const fail = (msg: string) => {
-      const failed: FailedSend = { ...local, status: 'error', seen: [...seen] }
+    // Whether the failed send is saved: until it is, its journal note is all that keeps it.
+    let kept = true
+    const fail = (msg: string, flags: Pick<FailedSend, 'doubt' | 'incompleteBatch'> = {}) => {
+      const failed: FailedSend = { ...local, status: 'error', seen: [...seen], recheckComplete: !flags.doubt, ...flags }
       // The chat was closed while this was on its way: give the retry to the chat if it
       // is open again, else keep it in the saved copy.
       if (!mounted.current) {
-        if (!deliverLateSend(key, { kind: 'failed', item: failed })) {
-          writeCache(`failed:${key}`, [...(readCache<FailedSend[]>(`failed:${key}`) ?? []), failed])
-        }
+        // Handed to a reopened screen, it is saved there on its next render: the note stays until then
+        // (recovery there merges it by id, so it shows once).
+        if (deliverLateSend(key, { kind: 'failed', item: failed })) kept = false
+        else kept = writeCache(`failed:${key}`, [...(readCache<FailedSend[]>(`failed:${key}`) ?? []).filter((x) => x.id !== failed.id), failed])
         return
       }
+      // Saved now, not on the next render: the note of this send ends right after.
+      kept = writeCache(`failed:${key}`, [...failedNow.current.filter((x) => x.id !== failed.id), failed])
       setMessages((m) => m.filter((x) => x.id !== local.id))
       setFailedLocal((f) => [...f, failed])
       setError(msg)
@@ -428,8 +479,9 @@ export default function ChatScreen() {
     // Noted on the phone until it ends, so the app being closed on it does not lose it (src/sendJournal.ts).
     // Not a file in the Mac app: its address dies with the window, so there would be nothing to retry.
     // Nor a coding workspace upload: its server copy is told apart by a path only the upload's answer gives.
-    // And only once this chat's lines are known: without them an older line with the same words would pass for this one.
-    if (loaded && !local.codingFile && (!local.file || Platform.OS !== 'web')) journalStart<FailedSend>(`chat:${key}`, local.id, { ...local, status: 'error', seen: [...seen] })
+    // Before this chat's lines are known it is still noted: the server is asked by its send id, so an
+    // older line with the same words cannot pass for it.
+    if ((loaded || local.sendId) && !local.codingFile && (!local.file || Platform.OS !== 'web')) journalStart<FailedSend>(`chat:${key}`, local.id, { ...local, status: 'error', seen: [...seen] })
     // Taken by the server: it stays listed (as landed) until a load shows its copy, so a chat
     // opened again meanwhile keeps showing it rather than dropping it until the next poll.
     let took = false
@@ -452,33 +504,35 @@ export default function ChatScreen() {
       // Refused before it was stored: if the chat was closed meanwhile, put it back in the saved queue.
       if (!mounted.current && e instanceof ApiError && e.status === 409 && REQUEUE.has(e.code)) {
         const again: LocalMessage = { ...local, status: 'pending' }
-        if (!deliverLateSend(key, { kind: 'queued', item: again })) {
-          writeCache(`queue:${key}`, [again, ...(readCache<LocalMessage[]>(`queue:${key}`) ?? [])])
-        }
+        // Saved here first, whether or not the chat is open again: the note is let go below.
+        const saved = writeCache(`queue:${key}`, [again, ...(readCache<LocalMessage[]>(`queue:${key}`) ?? []).filter((x) => !sameSend(x, again))])
+        deliverLateSend(key, { kind: 'queued', item: again })
+        if (!saved) kept = false
         return
       }
       // Still answering (here or from another device): wait for that reply, then send.
       if (e instanceof ApiError && e.status === 409 && e.code === 'turn_in_progress') {
         midTurnRefused.current = true
         setMessages((m) => m.filter((x) => x.id !== local.id))
-        setQueue((q) => [{ ...local, status: 'pending' }, ...q])
+        if (!requeueNow({ ...local, status: 'pending' })) kept = false
         setAwaiting(true)
         return
       }
       // The bot is not on: keep the message and send it once it is (waking it if asleep).
       if (e instanceof ApiError && e.status === 409 && (e.code === 'bot_asleep' || e.code === 'bot_stopped' || e.code === 'bot_starting')) {
         setMessages((m) => m.filter((x) => x.id !== local.id))
-        setQueue((q) => [{ ...local, status: 'pending' }, ...q])
+        if (!requeueNow({ ...local, status: 'pending' })) kept = false
         setBotStatus(e.code === 'bot_asleep' ? 'sleeping' : e.code === 'bot_starting' ? 'starting' : 'stopped')
         if (e.code === 'bot_asleep') void wake()
         return
       }
       if (e instanceof ApiError && e.status === 0) {
-        const found = await api
-          .chatMessages(key)
-          .then((r) => r.messages.some((m) => m.role === 'user' && landed(m) && !seen.has(m.id)))
-          .catch(() => null)
-        if (found) {
+        // Only the receipt can distinguish this attempt from an identical message.
+        const byId = local.sendId
+          ? await api.sendStatuses({ chat: key }, [local.sendId]).catch(() => null)
+          : null
+        const receipt = local.sendId ? byId?.[local.sendId] : undefined
+        if (receipt === 'sent') {
           took = true
           markLanded(`chat:${key}`, local.id)
           setMessages((m) => m.filter((x) => x.id !== local.id))
@@ -486,13 +540,18 @@ export default function ChatScreen() {
           await load()
           return
         }
-        fail(found === null ? t('chat.noConnectionSend') : errorMessage(e))
+        fail(byId === null ? t('chat.noConnectionSend') : errorMessage(e), { doubt: !!local.sendId })
         return
       }
-      fail(errorMessage(e))
+      fail(errorMessage(e), {
+        doubt: !!local.sendId && sendOutcomeUncertain(e),
+        incompleteBatch: e instanceof ApiError && e.code === 'incomplete_file_batch',
+      })
     } finally {
       if (!took) removeInFlight(`chat:${key}`, local.id)
-      journalEnd(`chat:${key}`, local.id)
+      if (kept) journalEnd(`chat:${key}`, local.id)
+      // Not saved: the note stays for the next start, and this screen may look at it again.
+      else journalLetGo(local.id)
       setSending(false)
     }
   }
@@ -501,6 +560,8 @@ export default function ChatScreen() {
   const sendTo = !earlier ? shownId : undefined
   const localLine = (content: string, extra: Partial<LocalMessage> = {}): LocalMessage => ({
     session: sendTo,
+    // Its id for the server from the moment it exists, queued or not.
+    sendId: newSendId(),
     id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     role: 'user',
     content,
@@ -515,16 +576,16 @@ export default function ChatScreen() {
   const sendText = async (t: string, to = sendTo, sendId: string = newSendId()) => {
     if (!t || sending) return
     const local = localLine(t, { session: to, sendId })
-    await submit(local, () => api.sendChat(key, t, to, sendId), (m) => sameLine(m, local))
+    await submit(local, () => api.sendChat(key, t, to, sendId))
   }
 
-  const sendFile = async (file: PickedFile, caption: string, batch?: { id: string; hold: boolean }, to = sendTo) => {
+  const sendFile = async (file: PickedFile, caption: string, batch?: { id: string; hold: boolean; index?: number }, to = sendTo, sendId: string = newSendId()) => {
     if (sending) return
     const label = file.name.slice(0, 255)
     // The batch rides on the line, so a requeue or a retry keeps it.
     const content = coding ? codingAttachmentText(caption, label) : caption || label
-    const local = localLine(content, { attachmentName: label, file, codingFile: coding, caption, session: to, ...(batch ? { batch: batch.id, hold: batch.hold } : {}) })
-    await submit(local, () => api.sendChatFile(key, file, caption, batch, to), (m) => sameLine(m, local))
+    const local = localLine(content, { attachmentName: label, file, codingFile: coding, caption, session: to, sendId, ...(batch ? { batch: batch.id, hold: batch.hold, batchIndex: batch.index } : {}) })
+    await submit(local, () => api.sendChatFile(key, file, caption, batch, to, sendId))
   }
 
   // Picking only attaches: the file waits above the composer, so a caption can be
@@ -569,7 +630,7 @@ export default function ChatScreen() {
       const label = file.name.slice(0, 255)
       const last = i === files.length - 1
       const caption = last ? text : ''
-      return localLine(caption || label, { attachmentName: label, file, caption, ...(batch ? { batch, hold: !last } : {}) })
+      return localLine(caption || label, { attachmentName: label, file, caption, ...(batch ? { batch, hold: !last, batchIndex: i } : {}) })
     })
   }
 
@@ -690,12 +751,21 @@ export default function ChatScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shared, power])
 
+  const batchInterrupted = (m: FailedSend) => m.incompleteBatch ||
+    (m.batchIndex !== undefined && m.hold && !queue.some((item) => item.batch === m.batch && !item.hold))
+
   const retry = (m: FailedSend) => {
-    if (sending) return
+    if (sending || batchInterrupted(m) || waitForReceipt(m)) return
     setFailedLocal((f) => f.filter((x) => x.id !== m.id))
-    // Held again only while a later file of its batch still waits to go; else it goes now.
-    const batch = m.batch ? { id: m.batch, hold: !!m.hold && queue.some((q) => q.batch === m.batch) } : undefined
-    if (m.file) void sendFile(m.file, m.caption ?? '', batch, m.session ?? sendTo)
+    // Too old for the server to still know it: offered no more (it may be a second copy).
+    if (tooOldToRetry(m.sendId)) return
+    // Preserve the position of a file in a batch. Older saved sends keep their existing behavior.
+    const batch = m.batch ? {
+      id: m.batch,
+      hold: !!m.hold && (m.batchIndex !== undefined || queue.some((q) => q.batch === m.batch)),
+      index: m.batchIndex,
+    } : undefined
+    if (m.file) void sendFile(m.file, m.caption ?? '', batch, m.session ?? sendTo, m.sendId)
     else void sendText(m.content, m.session ?? sendTo, m.sendId)
   }
 
@@ -759,11 +829,19 @@ export default function ChatScreen() {
   useEffect(() => {
     if (sending || queue.length === 0 || !botReady || earlier || (inFlight && !sendsMidReply(queue[0]))) return
     const [next, ...rest] = queue
+    // Keep later files queued while their predecessor can still be retried.
+    const index = next.batchIndex
+    // A predecessor can still be journaled on reopen, before the receipt lookup
+    // restores it to the failed list or confirms the held file reached the server.
+    if (index !== undefined && index > 0 && journalChecked.current !== `${key} ${session?.id ?? ''}`) return
+    if (index !== undefined && failedLocal.some((item) =>
+      item.batch === next.batch && item.batchIndex !== undefined && item.batchIndex < index && !batchInterrupted(item))) return
     setQueue(rest)
-    if (next.file) void sendFile(next.file, next.caption ?? '', next.batch ? { id: next.batch, hold: !!next.hold } : undefined, next.session ?? sendTo)
+    if (tooOldToRetry(next.sendId)) return
+    if (next.file) void sendFile(next.file, next.caption ?? '', next.batch ? { id: next.batch, hold: !!next.hold, index: next.batchIndex } : undefined, next.session ?? sendTo, next.sendId)
     else void sendText(next.content, next.session ?? sendTo, next.sendId)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inFlight, sending, queue, botReady, earlier])
+  }, [inFlight, sending, queue, failedLocal, botReady, earlier, key, session?.id])
   // One typing indicator: a reply already on screen (pending or streaming) draws its own dots.
   const showTyping = !earlier && inFlight && !messages.some((m) => m.role === 'assistant' && (m.status === 'pending' || m.status === 'streaming'))
 
@@ -843,6 +921,12 @@ export default function ChatScreen() {
         const older = reversed[index + 1]
         const newDay = !older || dayKey(older.createdAt) !== dayKey(item.createdAt)
         const edges = groupEdges(older, item, reversed[index - 1], (m) => m.role === 'user')
+        const failure = 'seen' in item ? (item as FailedSend) : undefined
+        const failureNotice = failure && batchInterrupted(failure)
+          ? t('error.incompleteFileBatch')
+          : failure && waitForReceipt(failure)
+            ? t('error.sendInDoubt')
+            : undefined
         return (
           <View style={{ marginTop: edges.first ? 6 : 2 }}>
             {newDay ? <DaySeparator label={dayLabel(item.createdAt, now)} /> : null}
@@ -859,12 +943,14 @@ export default function ChatScreen() {
                 failed={item.status === 'error'}
                 typing={item.role === 'assistant' && (item.status === 'pending' || item.status === 'streaming')}
                 time={clockTime(item.role === 'assistant' && item.completedAt ? item.completedAt : item.createdAt)}
-                onRetry={'seen' in item ? () => live.current.retry(item as FailedSend) : undefined}
+                onRetry={failure && !failureNotice ? () => live.current.retry(failure) : undefined}
+                failureNotice={failureNotice}
                 localUri={item.file?.uri ?? sentFiles.current.get(item.id) ?? null}
                 chatKey={key.startsWith('instance:') ? key : undefined}
                 queued={queue.some((q) => q.id === item.id) ? queuedLabel : null}
                 onCancel={() => setQueue((q) => q.filter((x) => x.id !== item.id))}
                 alert={item.alert}
+                repeatedAlertTitle={!newDay && !!item.alert && older?.alert?.title === item.alert.title}
                 onAction={item.alert ? (actionId) => api.alertAction(item.id, actionId) : undefined}
                 steps={item.steps}
                 sending={outgoing.current.has(item.id) && !outgoing.current.get(item.id)?.landed}
@@ -986,7 +1072,7 @@ export default function ChatScreen() {
           </ChatIntro>
         ) : (
         <GalleryProvider order={galleryIds}>
-        <ChatWallpaper>
+        <ChatWallpaper alertFeed={!chattable && key.startsWith('inbox_bot:')}>
         <WheelFlip style={{ flex: 1, overflow: 'hidden' }}>
           {messageList}
         </WheelFlip>

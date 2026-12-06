@@ -59,6 +59,19 @@ describe('saved copies in the Mac app (web build)', () => {
     expect(readCache('bots')).toBe('z'.repeat(400))
     expect(readCache('chat:old')).toBeNull()
   })
+  it('never evicts unsent messages or their notes to make room', () => {
+    const now = jest.spyOn(Date, 'now')
+    now.mockReturnValue(1)
+    writeCache('journal:chat:a', 'j'.repeat(400))
+    writeCache('queue:a', 'q'.repeat(400))
+    store.limit = 1100
+    now.mockReturnValue(2)
+    // No room without dropping one of them: the write fails and both stay.
+    expect(writeCache('bots', 'z'.repeat(400))).toBe(false)
+    now.mockRestore()
+    expect(readCache('journal:chat:a')).toBe('j'.repeat(400))
+    expect(readCache('queue:a')).toBe('q'.repeat(400))
+  })
   it('sign-out removes every saved copy and leaves other keys alone', () => {
     store.setItem('tab:other', 'keep')
     writeCache('bots', 1)

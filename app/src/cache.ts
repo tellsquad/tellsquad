@@ -17,6 +17,8 @@ const MAX_BYTES = 2_000_000
 // and waited for the network every time.
 const WEB = Platform.OS === 'web'
 const WEB_PREFIX = 'inbox-cache:'
+/** Unsent messages and their notes: never evicted to make room (the rest can be loaded again). */
+const UNSENT = /^inbox-cache:(journal|queue|failed|gqueue|gfailed|draft)_/
 
 function webStore(): Storage | null {
   try {
@@ -27,17 +29,17 @@ function webStore(): Storage | null {
 }
 
 /** Storage is small (about 10 MB): when a write does not fit, drop the oldest copies and try again. */
-function webWrite(store: Storage, name: string, body: string): void {
+function webWrite(store: Storage, name: string, body: string): boolean {
   // Ends: each failed round removes at least one other copy, and stops when none is left.
   for (;;) {
     try {
       store.setItem(name, body)
-      return
+      return true
     } catch {
       const entries: { name: string; at: number }[] = []
       for (let i = 0; i < store.length; i++) {
         const k = store.key(i)
-        if (!k?.startsWith(WEB_PREFIX) || k === name) continue
+        if (!k?.startsWith(WEB_PREFIX) || k === name || UNSENT.test(k)) continue
         let at = 0
         try {
           at = (JSON.parse(store.getItem(k) ?? '{}') as { savedAt?: number }).savedAt ?? 0
@@ -46,7 +48,7 @@ function webWrite(store: Storage, name: string, body: string): void {
         }
         entries.push({ name: k, at })
       }
-      if (!entries.length) return
+      if (!entries.length) return false
       entries.sort((a, b) => a.at - b.at)
       for (const e of entries.slice(0, Math.max(1, Math.ceil(entries.length / 4)))) store.removeItem(e.name)
     }
@@ -94,22 +96,25 @@ export function readCache<T>(key: string): T | null {
   }
 }
 
-export function writeCache(key: string, data: unknown): void {
-  if (!enabled) return
+/** Saves `data` under `key`. True when it was written, so a caller can keep an older copy until then. */
+export function writeCache(key: string, data: unknown): boolean {
+  if (!enabled) return false
   try {
     const body = JSON.stringify({ v: VERSION, key, savedAt: Date.now(), data })
-    if (body.length > MAX_BYTES) return
+    if (body.length > MAX_BYTES) return false
     if (WEB) {
       const store = webStore()
-      if (store) webWrite(store, WEB_PREFIX + cacheFileName(key), body)
-      return
+      if (!store) return false
+      return webWrite(store, WEB_PREFIX + cacheFileName(key), body)
     }
     const d = dir()
-    if (!d) return
+    if (!d) return false
     if (!d.exists) d.create({ intermediates: true, idempotent: true })
     new File(d, cacheFileName(key)).writeSync(body)
+    return true
   } catch {
     // Best effort.
+    return false
   }
 }
 

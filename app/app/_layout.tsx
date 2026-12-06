@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { Platform, Pressable, Text, View, useWindowDimensions } from 'react-native'
+import { I18nManager, Platform, Pressable, Text, View, useWindowDimensions } from 'react-native'
 import { router, Stack } from 'expo-router'
 import { NavigationBar } from 'expo-navigation-bar'
 import { StatusBar } from 'expo-status-bar'
@@ -16,7 +16,7 @@ import { SubBotReadyBar } from '../src/SubBotProgress'
 import { FloatingBars, UpdateBannerHost, UpdatesProvider, useAppUpdates } from '../src/UpdatesProvider'
 import { useEffectiveScheme, usePalette } from '../src/theme'
 import { updateHeld } from '../src/updateHold'
-import { applyDirection, t } from '../src/i18n'
+import { applyDirection, isRtl, t } from '../src/i18n'
 import { checkShare, currentShare, onShareArrived } from '../src/share'
 import { takeFriend, takeInvite } from '../src/pendingInvite'
 import { appTimeZoneRevision, setAppTimeZone } from '../src/timeZone'
@@ -125,7 +125,7 @@ function RootStack() {
         screenOptions={({ route }) => ({
           headerShown: false,
           contentStyle: [
-            { backgroundColor: p.bg },
+            { backgroundColor: p.bg, direction: isRtl() ? 'rtl' : 'ltr' },
             Platform.OS === 'web' && desktopForms.has(route.name) && { width: '100%', maxWidth: 920, alignSelf: 'center' },
           ],
           headerStyle: { backgroundColor: p.bg, borderBottomColor: p.border },
@@ -140,7 +140,7 @@ function RootStack() {
               hitSlop={8}
               style={{ flexDirection: 'row', alignItems: 'center', minHeight: 40, paddingRight: 10, paddingLeft: Platform.OS === 'web' ? 8 : 0 }}
             >
-              <Ionicons name="chevron-back" size={24} color={p.primary} />
+              <Ionicons name={(Platform.OS === 'web' ? isRtl() : I18nManager.isRTL) ? 'chevron-forward' : 'chevron-back'} size={24} color={p.primary} />
               <Text style={{ color: p.primary, fontSize: 16, fontWeight: '500' }}>{t('common.back')}</Text>
             </Pressable>
           ),

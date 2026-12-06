@@ -1,7 +1,7 @@
 {
   "name": "bot-inbox-desktop",
   "productName": "Tellsquad",
-  "version": "0.7.28",
+  "version": "0.7.31",
   "apiOrigin": "https://openclawlaunch.com",
   "private": true,
   "description": "Tellsquad for Mac (formerly Bot Inbox): the phone app's screens in a desktop window.",

@@ -14,7 +14,7 @@ const config: ExpoConfig = {
   owner: process.env.EAS_OWNER,
   scheme: 'tellsquad',
   // The APK's version: the in-app updater offers an APK whose version is higher.
-  version: '0.7.2',
+  version: '0.7.3',
   // OTA compatibility key: an update reaches every build with this runtime version. A native
   // change JS depends on (new required module, SDK bump) needs a new string and a new APK.
   // 0.5.1 kept 0.5.0: it only adds the share menu (modules/share-intake), which the JS treats

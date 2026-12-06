@@ -1,5 +1,5 @@
 import { File, Paths } from 'expo-file-system'
-import { DevSettings, I18nManager } from 'react-native'
+import { DevSettings, I18nManager, Platform } from 'react-native'
 import * as Updates from 'expo-updates'
 import { en, type MessageKey, type Messages } from './locales/en'
 import { ar } from './locales/ar'
@@ -69,12 +69,17 @@ function choiceFile(): File | null {
   }
 }
 
+const WEB_LANGUAGE_KEY = 'tellsquad-language'
+
 function readChoice(): LanguageChoice {
   try {
-    const f = choiceFile()
-    if (!f?.exists) return 'system'
-    const c = JSON.parse(f.textSync())?.language
-    return c === 'system' || DICTS[c as Language] ? c : 'system'
+    let saved: unknown
+    if (Platform.OS === 'web') saved = globalThis.localStorage?.getItem(WEB_LANGUAGE_KEY)
+    else {
+      const f = choiceFile()
+      if (f?.exists) saved = JSON.parse(f.textSync())?.language
+    }
+    return LANGUAGES.find(({ code }) => code === saved)?.code ?? 'system'
   } catch {
     return 'system'
   }
@@ -167,6 +172,13 @@ export function tn(base: CountBase, n: number, params?: Record<string, string | 
  * on the next start, so when it is wrong the app restarts once to apply it.
  */
 export function applyDirection(): void {
+  if (Platform.OS === 'web') {
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = localeTag()
+      document.documentElement.dir = isRtl() ? 'rtl' : 'ltr'
+    }
+    return
+  }
   try {
     // allowRTL(true) would let an Arabic phone keep English right to left: allow it only for Arabic.
     I18nManager.allowRTL(isRtl())
@@ -192,15 +204,24 @@ function restart(): void {
 }
 
 /** Settings: keep the choice and restart into it. */
-export function setLanguage(next: LanguageChoice): void {
+export function setLanguage(next: LanguageChoice): boolean {
   try {
-    const f = choiceFile()
-    f?.writeSync(JSON.stringify({ language: next }))
+    if (Platform.OS === 'web') globalThis.localStorage.setItem(WEB_LANGUAGE_KEY, next)
+    else {
+      const f = choiceFile()
+      if (!f) return false
+      f.writeSync(JSON.stringify({ language: next }))
+    }
   } catch {
-    // Not kept: applies this time only.
+    return false
   }
   choice = next
   lang = next === 'system' ? languageFor(phoneTag()) : next
+  if (Platform.OS === 'web') {
+    applyDirection()
+    if (typeof window !== 'undefined') window.location.reload()
+    return true
+  }
   try {
     I18nManager.allowRTL(isRtl())
     I18nManager.forceRTL(isRtl())
@@ -208,4 +229,5 @@ export function setLanguage(next: LanguageChoice): void {
     // Left to right.
   }
   restart()
+  return true
 }

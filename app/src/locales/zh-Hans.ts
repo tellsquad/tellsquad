@@ -1,6 +1,7 @@
 import type { Messages } from './en'
 
 export const zhHans: Messages = {
+  'chat.openReport': '打开报告',
   'conversation.actions': '会话操作',
   'conversation.share': '分享会话',
   'conversation.export': '导出原始会话',
@@ -195,6 +196,8 @@ export const zhHans: Messages = {
   'error.signInExpired': '登录已过期，请重试。',
   'error.rateLimited': '请求太频繁，请稍等片刻再试。',
   'error.notFound': '未找到，可能已被删除。',
+  'error.sendInDoubt': '这条可能已经发出。再次发送前请先查看聊天记录。',
+  'error.incompleteFileBatch': '这批文件的发送已中断。请重新添加这些文件，再一起发送。',
   'error.signedOut': '你已退出登录。',
   'error.messageTooLong': '消息太长了。',
   'error.noWebhook': '这个机器人没有 webhook 地址，无法接收消息。',
@@ -878,6 +881,7 @@ export const zhHans: Messages = {
   'group.notSent': '未发送：{reason}',
   'group.queuedFinish': '将在机器人们完成后发送',
   'group.unconfirmed': '无法确认是否已发送。再次发送前请先查看聊天。',
+  'group.closedMidSend': '发送前应用已关闭。',
   'group.retryBusy': '机器人仍在回复，请等它们完成后再试。',
   'chat.composerLabel': '消息',
   'common.stale': '无法刷新，显示的是之前保存的内容。',

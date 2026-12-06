@@ -61,6 +61,63 @@ describe('api client', () => {
     expect(third).toEqual({ bots: [{ key: 'b' }] })
   })
 
+  it('reuses a fresh visible list for badges until expiry, a write, or an account change', async () => {
+    let token = 'first'
+    const tagged = { ...jsonResponse(200, { bots: [] }), headers: { get: () => '"tag"' } } as unknown as Response
+    const fetchImpl = jest.fn().mockResolvedValue(tagged)
+    const api = createApi({ baseUrl: 'https://example.test', getToken: () => token, onUnauthorized: jest.fn(), fetchImpl })
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(1_000)
+    try {
+      const visible = await api.bots()
+      clock.mockReturnValue(9_000)
+      expect(await api.bots(true)).toBe(visible)
+      expect(fetchImpl).toHaveBeenCalledTimes(1)
+      clock.mockReturnValue(13_000)
+      await api.bots(true)
+      expect(fetchImpl).toHaveBeenCalledTimes(2)
+      await api.bots()
+      expect(fetchImpl).toHaveBeenCalledTimes(3)
+      await api.setGroupRead('group', new Date().toISOString())
+      await api.bots(true)
+      expect(fetchImpl).toHaveBeenCalledTimes(5)
+      token = 'second'
+      await api.bots(true)
+      expect(fetchImpl).toHaveBeenCalledTimes(6)
+      expect(fetchImpl.mock.calls[5][1].headers).not.toHaveProperty('If-None-Match')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('skips an old badge snapshot when a write completed during the visible poll', async () => {
+    let finish!: (response: Response) => void
+    const fetchImpl = jest.fn()
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+      .mockResolvedValueOnce(jsonResponse(200, { ok: true }))
+      .mockResolvedValueOnce(jsonResponse(200, { groups: [{ id: 'updated' }] }))
+    const api = createApi({ baseUrl: 'https://example.test', getToken: () => 'test', onUnauthorized: jest.fn(), fetchImpl })
+    const earlier = api.groups()
+    await api.setGroupRead('group', new Date().toISOString())
+    finish({ ...jsonResponse(200, { groups: [] }), headers: { get: () => '"old"' } } as unknown as Response)
+    await earlier
+    await expect(api.groups(true)).resolves.toEqual({ groups: [{ id: 'updated' }] })
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+  })
+
+  it('refreshes badges while a write is still awaiting its reply', async () => {
+    let finish!: (response: Response) => void
+    const fetchImpl = jest.fn()
+      .mockResolvedValueOnce({ ...jsonResponse(200, { bots: [] }), headers: { get: () => '"old"' } })
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+      .mockResolvedValueOnce(jsonResponse(200, { bots: [{ key: 'new' }] }))
+    const api = createApi({ baseUrl: 'https://example.test', getToken: () => 'test', onUnauthorized: jest.fn(), fetchImpl })
+    await api.bots()
+    const writing = api.setGroupRead('group', new Date().toISOString())
+    await expect(api.bots(true)).resolves.toEqual({ bots: [{ key: 'new' }] })
+    finish(jsonResponse(200, { ok: true }))
+    await writing
+  })
+
   it('shares one request between two screens asking for the same list at once', async () => {
     const { api, calls } = setup([jsonResponse(200, { bots: [{ key: 'a' }] }), jsonResponse(200, { bots: [] })])
     const [a, b] = await Promise.all([api.bots(), api.bots()])
