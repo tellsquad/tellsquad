@@ -16,8 +16,8 @@ import { openBot } from '../../src/navigation'
 import { onSubBotAdded, usePendingSubBots } from '../../src/pendingSubBots'
 import { PendingSubBotRow } from '../../src/SubBotProgress'
 import { subBotParents, withPendingRows, withSubBotsUnderParents } from '../../src/subBots'
-import { TYPE_COLORS, TYPE_LABELS, TYPE_ORDER, usePalette } from '../../src/theme'
-import { Avatar, Badge, Banner, LargeTitle, ListSearch, SettingsButton, StatusDot } from '../../src/ui'
+import { TYPE_LABELS, TYPE_ORDER, usePalette } from '../../src/theme'
+import { BotAvatar, Badge, Banner, LargeTitle, ListSearch, SettingsButton, StatusDot } from '../../src/ui'
 import { handleLine, PersonAvatar, useFriends } from '../../src/friendsUi'
 import type { InboxBot } from '../../src/types'
 import { t, tn } from '../../src/i18n'
@@ -208,7 +208,7 @@ export default function Bots() {
                     ]}
                   >
                     {b.subBot ? <View style={[styles.subConnector, { backgroundColor: p.border }]} /> : null}
-                    <Avatar letter={b.avatarLetter} color={b.color || TYPE_COLORS[b.type]} size={b.subBot ? 30 : 36} />
+                    <BotAvatar logo={b.logo} name={b.name} framework={b.type} accent={b.color} size={b.subBot ? 30 : 36} />
                     <View style={{ flex: 1, marginLeft: 12 }}>
                       <Text style={{ color: p.text, fontSize: 16, fontWeight: '600' }} numberOfLines={1}>
                         {b.name}

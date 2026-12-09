@@ -1,6 +1,9 @@
 import type { Messages } from './en'
 
 export const zhHans: Messages = {
+  'logo.choose': "选择标志",
+  'logo.remove': "移除标志",
+  'logo.invalid': "请选择不超过 5 MB 的 PNG、JPEG 或 WebP 图片。",
   'chat.openReport': '打开报告',
   'conversation.actions': '会话操作',
   'conversation.share': '分享会话',

@@ -1,21 +1,16 @@
-/**
- * A group's own look: a colour and a letter of its own, so a group reads as one
- * thing in the list rather than a strip of its bots. Bots are orange (OpenClaw),
- * purple (Hermes) or near-black, so these colours stay clear of those.
- */
-export const GROUP_COLORS = ['#2563eb', '#0d9488', '#db2777', '#15803d', '#0e7490', '#4f46e5', '#be123c', '#a16207'] as const
+import { groupTopic, type GroupTopic } from '../shared/groupTopic'
 
-/** Picked from the id, so it never changes when the group is renamed. */
-export function groupColor(id: string): string {
-  let h = 0
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0
-  return GROUP_COLORS[h % GROUP_COLORS.length]
-}
+const icons = {
+  basket: { glyph: 'basket-outline', color: '#317854', background: '#e1f1df' },
+  briefcase: { glyph: 'briefcase-outline', color: '#86552b', background: '#f5e7d8' },
+  bell: { glyph: 'bell-outline', color: '#6d4d98', background: '#ede4f8' },
+  medical: { glyph: 'hospital-box-outline', color: '#a24458', background: '#fae4e7' },
+  leaf: { glyph: 'leaf', color: '#266f6b', background: '#dbf1ee' },
+  book: { glyph: 'book-open-variant', color: '#4c578c', background: '#e7eafa' },
+  home: { glyph: 'home-outline', color: '#96502e', background: '#f8e5d9' },
+  chat: { glyph: 'forum-outline', color: '#39569e', background: '#e4ebfa' },
+} as const satisfies Record<GroupTopic, { glyph: string; color: string; background: string }>
 
-/** The first letter of the name ("research group" -> "R", "研究组" -> "研"); emoji and symbols are skipped. */
-export function groupLetter(name: string): string {
-  for (const ch of Array.from(name.trim())) {
-    if (/[\p{L}\p{N}]/u.test(ch)) return ch.toUpperCase()
-  }
-  return '#'
+export function groupAvatar(name: string, savedTopic?: string | null) {
+  return icons[groupTopic(name, savedTopic)]
 }

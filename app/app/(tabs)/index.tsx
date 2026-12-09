@@ -2,11 +2,11 @@ import { readCache, writeCache } from '../../src/cache'
 import { followUpReason, type FollowUps } from '../../src/followUp'
 import { rightClick } from '../../src/rightClick'
 import { isUnreadChat, setTabBadge, unreadChatCount } from '../../src/tabBadges'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { FlatList, Platform, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ActivityIndicator, FlatList, Platform, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native'
 import { Alert } from '../../src/notice'
 import { SafeAreaView } from 'react-native-safe-area-context'
-import { router } from 'expo-router'
+import { router, useFocusEffect } from 'expo-router'
 import * as WebBrowser from 'expo-web-browser'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { ActionSheet, type SheetOption } from '../../src/ActionSheet'
@@ -19,12 +19,12 @@ import { shortTime } from '../../src/format'
 import { replyBody } from '../../src/reply'
 import { previewText } from '../../src/markdownParse'
 import { parentOf } from '../../src/subBots'
-import { CHAT_FONT_CAP, TYPE_COLORS, TYPE_LABELS, TYPE_ORDER, usePalette } from '../../src/theme'
+import { CHAT_FONT_CAP, TYPE_LABELS, TYPE_ORDER, usePalette } from '../../src/theme'
 import { API_BASE_URL } from '../../src/config'
 import { tabToRestore } from '../../src/lastTab'
 import { baselineChats, markChatSeen, useChatSeen } from '../../src/chatSeen'
 import { toast } from '../../src/toast'
-import { Avatar, Badge, Banner, StatusMark, FilterChip as Chip, FilterChipBar, Empty, LargeTitle, ListSearch, SettingsButton, SmallButton, mutedUntilLabel } from '../../src/ui'
+import { BotAvatar, Badge, Banner, StatusMark, FilterChip as Chip, FilterChipBar, Empty, LargeTitle, ListSearch, SettingsButton, SmallButton, mutedUntilLabel } from '../../src/ui'
 import type { BotType, FileBot, InboxBot } from '../../src/types'
 import { chatRowKey, isUnreadFriend, withSavedChats, type ChatRow } from '../../src/savedChat'
 import { PersonAvatar, useFriends } from '../../src/friendsUi'
@@ -59,6 +59,25 @@ function Chats() {
   const [filter, setFilter] = useState<Filter>('all')
   // Saved chats (file bots) sit among the bots, placed by their newest item.
   const saved = useLoad(() => api.fileBots(), { cacheKey: 'file-bots' })
+  const savedQuery = filter === 'all' ? query.trim() : ''
+  const [search, setSearch] = useState<{ query: string; matches: Map<string, string>; error?: string } | null>(null)
+  const [searchAttempt, setSearchAttempt] = useState(0)
+  useFocusEffect(useCallback(() => {
+    setSearch(null)
+    if (!savedQuery || !saved.data?.fileBots.length) return
+    let active = true
+    const timer = setTimeout(async () => {
+      try {
+        const result = await api.searchSavedChats(savedQuery)
+        if (active) setSearch({ query: savedQuery, matches: new Map((result.matches ?? []).map(hit => [hit.fileBotId, hit.text])) })
+      } catch (e) {
+        if (active) setSearch({ query: savedQuery, matches: new Map(), error: errorMessage(e) })
+      }
+    }, 250)
+    return () => { active = false; clearTimeout(timer) }
+  }, [api, savedQuery, saved.data?.fileBots.length, searchAttempt]))
+  const activeSearch = savedQuery && search?.query === savedQuery ? search : null
+  const searchingSaved = !!savedQuery && !!saved.data?.fileBots.length && !activeSearch
   // Friends' chats sit among the bots too, once a line was written.
   const friendsLoad = useFriends(8_000)
   const friends = useMemo(() => friendsLoad.data?.friends ?? [], [friendsLoad.data])
@@ -106,7 +125,7 @@ function Chats() {
       return true
     })
     const savedShown =
-      filter !== 'all' ? [] : (saved.data?.fileBots ?? []).filter((fb) => !q || fb.name.toLowerCase().includes(q) || (fb.last?.text ?? '').toLowerCase().includes(q))
+      filter !== 'all' ? [] : (saved.data?.fileBots ?? []).filter((fb) => !q || activeSearch?.matches.has(fb.id) || fb.name.toLowerCase().includes(q) || (fb.last?.text ?? '').toLowerCase().includes(q))
     const friendsShown =
       filter !== 'all' && filter !== 'unread' && filter !== 'follow'
         ? []
@@ -126,7 +145,7 @@ function Chats() {
       return reason === 'follow.customer' ? 2 : 1
     }
     return rows.sort((a, b) => priority(a) - priority(b))
-  }, [bots, query, filter, saved.data, pins, chatSeen, friends, groupSeen, followUps])
+  }, [bots, query, filter, saved.data, activeSearch, pins, chatSeen, friends, groupSeen, followUps])
 
   const mute = async (bot: InboxBot, minutes: number) => {
     try {
@@ -222,6 +241,12 @@ function Chats() {
           <Chip key={ty} label={TYPE_LABELS[ty]} active={filter === ty} onPress={() => setFilter(ty)} />
         ))}
       </FilterChipBar>
+      {activeSearch?.error ? (
+        <View>
+          <Banner text={activeSearch.error} />
+          <SmallButton label={t('common.retry')} onPress={() => setSearchAttempt(attempt => attempt + 1)} />
+        </View>
+      ) : null}
       {error ? (
         <View>
           <Banner text={error} />
@@ -240,11 +265,12 @@ function Chats() {
         keyExtractor={chatRowKey}
         ListHeaderComponent={header}
         contentContainerStyle={{ paddingBottom: 24 }}
-        ListEmptyComponent={data ? bots.length ? <Empty text={t(!query && filter === 'follow' ? 'follow.empty' : !query && filter === 'unread' ? 'follow.readEmpty' : 'chats.noMatch')} /> : <FirstRun /> : undefined}
+        ListEmptyComponent={searchingSaved ? <ActivityIndicator /> : activeSearch?.error ? undefined : data ? query.trim() || bots.length ? <Empty text={t(!query && filter === 'follow' ? 'follow.empty' : !query && filter === 'unread' ? 'follow.readEmpty' : query.trim() ? 'saved.noMatch' : 'chats.noMatch')} /> : <FirstRun /> : undefined}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
             onRefresh={() => {
+              setSearchAttempt(attempt => attempt + 1)
               void saved.refetch()
               void reload()
             }}
@@ -252,7 +278,7 @@ function Chats() {
         }
         keyboardShouldPersistTaps="handled"
         renderItem={({ item }) => {
-          if (item.kind === 'saved') return <SavedRow fileBot={item.fileBot} now={now} />
+          if (item.kind === 'saved') return <SavedRow fileBot={item.fileBot} now={now} match={activeSearch?.matches.get(item.fileBot.id)} query={savedQuery} />
           const bot = item.kind === 'bot' ? item.bot : null
           const friend = item.kind === 'friend' ? item.friend : null
           const id = bot?.key ?? 'friend:' + friend!.userId
@@ -357,14 +383,14 @@ function FriendRow({ friend, now, unread, onFlag, description, compact }: { desc
   )
 }
 
-function SavedRow({ fileBot, now }: { fileBot: FileBot; now: Date }) {
+function SavedRow({ fileBot, now, match, query }: { fileBot: FileBot; now: Date; match?: string; query: string }) {
   const p = usePalette()
   const last = fileBot.last
   const preview = !last ? t('saved.previewEmpty') : last.kind === 'file' ? t('saved.previewFile', { name: last.text }) : previewText(last.text)
   return (
     <Pressable
       accessibilityRole="button"
-      onPress={() => router.push({ pathname: '/files/[id]', params: { id: fileBot.id, name: fileBot.name } })}
+      onPress={() => router.push({ pathname: '/files/[id]', params: { id: fileBot.id, name: fileBot.name, ...(match !== undefined ? { q: query } : {}) } })}
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.chip }]}
     >
       <SavedAvatar size={AVATAR} />
@@ -379,7 +405,7 @@ function SavedRow({ fileBot, now }: { fileBot: FileBot; now: Date }) {
           <Text style={{ color: p.secondary, fontSize: 13 }} maxFontSizeMultiplier={CHAT_FONT_CAP}>{last ? shortTime(last.at, now) : ''}</Text>
         </View>
         <Text style={[styles.preview, { color: p.secondary }]} maxFontSizeMultiplier={CHAT_FONT_CAP} numberOfLines={1}>
-          {preview}
+          {match ?? preview}
         </Text>
       </View>
     </Pressable>
@@ -408,8 +434,8 @@ function BotRow({ bot, parentName, now, pinned, seenAt, onOptions, unread, descr
       accessibilityHint={t('chats.longPress')}
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.chip }]}
     >
-      <StatusMark status={botRowStatus(bot, seenAt)} size={compact ? 36 : AVATAR}>
-        <Avatar letter={bot.avatarLetter} color={bot.color || TYPE_COLORS[bot.type]} size={compact ? 36 : AVATAR} />
+      <StatusMark tile status={botRowStatus(bot, seenAt)} size={compact ? 36 : AVATAR}>
+        <BotAvatar logo={bot.logo} name={bot.name} framework={bot.type} accent={bot.color} size={compact ? 36 : AVATAR} />
       </StatusMark>
       <View style={[styles.rowBody, { borderBottomColor: p.border }, compact && styles.compactBody]}>
         <View style={styles.rowTop}>

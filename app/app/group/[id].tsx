@@ -25,7 +25,7 @@ import { usePalette, useTextColor } from '../../src/theme'
 import { use24HourClock } from '../../src/preferences'
 import { useDraft } from '../../src/drafts'
 import { beginReceipt, idsToAsk, journalDrop, journalEnd, journalLetGo, journalPeek, journalStart, reconcileUnsent, recoverQueue, recoverReceipt, restoreFailure, retryable, tooOldToRetry, waitForReceipt, withSendIds, type Checkable, type ReceiptCheck, type SendStatuses } from '../../src/sendJournal'
-import { Avatar, Banner, GroupAvatar, SmallButton } from '../../src/ui'
+import { Avatar, BotAvatar, Banner, GroupAvatar, SmallButton } from '../../src/ui'
 import { ActionSheet, type SheetOption } from '../../src/ActionSheet'
 import { handleLine, PersonAvatar } from '../../src/friendsUi'
 import { Ionicons } from '@expo/vector-icons'
@@ -1068,6 +1068,8 @@ export default function GroupScreen() {
     () => [
       ...members.map((m) => ({
         name: m.name,
+        logo: m.logo,
+        botType: m.key.split(':')[0],
         letter: m.avatarLetter,
         color: m.color,
         note: m.role === 'front_door' && members.length > 1 ? t('groupInfo.lead') : m.job ? (m.job.length > 28 ? `${m.job.slice(0, 27)}…` : m.job) : null,
@@ -1161,7 +1163,9 @@ export default function GroupScreen() {
                 accessibilityLabel={t('member.optionsFor', { name: item.speakerName })}
                 hitSlop={{ top: 6, bottom: 4 }}
               >
-                <Avatar letter={m?.avatarLetter ?? item.speakerName.slice(0, 1).toUpperCase()} color={m?.color ?? '#64748b'} size={20} />
+                {item.speakerKind === 'bot'
+                  ? <BotAvatar logo={m?.logo} name={m?.name ?? item.speakerName} framework={m?.key.split(':')[0]} accent={m?.color} size={20} />
+                  : <Avatar letter={item.speakerName.slice(0, 1).toUpperCase()} color="#64748b" size={20} />}
                 <Text style={{ color: textColor(m?.color ?? p.secondary), fontSize: 13, marginLeft: 6, fontWeight: '700' }} numberOfLines={1}>
                   {item.speakerName}
                 </Text>
@@ -1231,7 +1235,7 @@ export default function GroupScreen() {
       <ChatHeader
         hideBack={desktopSplit}
         avatar={
-          friend ? <PersonAvatar userId={friend.userId} name={friend.name} size={34} /> : unknownKind ? null : <GroupAvatar id={id} name={data?.group.name ?? t('group.fallbackName')} count={members.length} size={34} />
+          friend ? <PersonAvatar userId={friend.userId} name={friend.name} size={34} /> : unknownKind ? null : <GroupAvatar logo={data?.group.logo} topicIcon={data?.group.topicIcon} name={data?.group.name ?? t('group.fallbackName')} count={members.length} size={34} />
         }
         title={friend ? friend.name : unknownKind ? '' : (data?.group.name ?? t('group.fallbackName'))}
         // The bots' names, unless the group's name already says them (all, or one of them).
@@ -1358,7 +1362,7 @@ export default function GroupScreen() {
           />
         ) : data && reversed.length === 0 && !running ? (
           <ChatIntro
-            avatar={<GroupAvatar id={id} name={data.group.name} count={members.length} size={64} />}
+            avatar={<GroupAvatar logo={data.group.logo} topicIcon={data.group.topicIcon} name={data.group.name} count={members.length} size={64} />}
             title={data.group.name}
             subtitle={tn('groups.botCount', members.length)}
             hint={
@@ -1398,7 +1402,7 @@ export default function GroupScreen() {
               {members.map((mb) => (
                 <StarterChip
                   key={mb.id}
-                  left={<Avatar letter={mb.avatarLetter} color={mb.color} size={30} />}
+                  left={<BotAvatar logo={mb.logo} name={mb.name} framework={mb.key.split(':')[0]} accent={mb.color} size={30} />}
                   label={mb.job ? t('group.memberWithJob', { name: mb.name, job: mb.job }) : mb.name}
                   // The same tag its replies carry in the chat, so the list says which bot answers first.
                   after={mb.role === 'front_door' && members.length > 1 ? <LeadTag /> : undefined}

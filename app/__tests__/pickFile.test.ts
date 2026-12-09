@@ -2,6 +2,7 @@ jest.mock('expo-image-picker', () => ({
   launchImageLibraryAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: 'file:///big.jpg', fileName: 'big.jpg', mimeType: 'image/jpeg', fileSize: 101 * 1024 * 1024 }] })),
 }))
 jest.mock('expo-file-system/legacy', () => ({
+  getInfoAsync: jest.fn(async () => ({ exists: true, size: 2300 })),
   cacheDirectory: 'file:///cache/',
   EncodingType: { Base64: 'base64' },
   writeAsStringAsync: jest.fn(async () => undefined),
@@ -34,6 +35,12 @@ describe('pickFile', () => {
     })
     await expect(pickFile('wallpaper')).resolves.toMatchObject({ ok: true, file: { uri: 'file:///alpine.png', type: 'image/png' } })
     expect(ImagePicker.launchImageLibraryAsync).toHaveBeenLastCalledWith(expect.objectContaining({ quality: 1, base64: false }))
+  })
+  it('checks the size of the exported logo and keeps its transparency', async () => {
+    jest.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce({
+      canceled: false, assets: [{ uri: 'file:///logo.png', width: 400, height: 400, mimeType: 'image/png', fileSize: 6 * 1024 * 1024, base64: 'QUJD' }],
+    })
+    await expect(pickFile('logo')).resolves.toMatchObject({ ok: true, file: { uri: 'file:///logo.png', type: 'image/png', size: 2300 } })
   })
   it('reports a cancelled pick', async () => {
     await expect(pickFile('file')).resolves.toEqual({ ok: false, reason: 'cancelled' })

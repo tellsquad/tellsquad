@@ -1,6 +1,9 @@
 import type { Messages } from './en'
 
 export const ru: Messages = {
+  'logo.choose': "Выбрать логотип",
+  'logo.remove': "Удалить логотип",
+  'logo.invalid': "Выберите изображение PNG, JPEG или WebP размером до 5 МБ.",
   'chat.openReport': 'Открыть отчёт',
   'conversation.actions': 'Действия с беседой',
   'conversation.share': 'Поделиться беседой',

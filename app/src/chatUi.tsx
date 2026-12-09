@@ -38,7 +38,7 @@ import type { ChatCommand, ChatMessage, FileBot } from './types'
 import { hasSomethingToSave, saveMessage, type SaveParts } from './saveToSaved'
 import { startSendTo } from './sendTo'
 import { SmallButton } from './ui'
-import { Avatar, TypingDots } from './ui'
+import { Avatar, BotAvatar, TypingDots } from './ui'
 import { splitMediaLines, type MediaFile } from './mediaLines'
 import { splitReply, type ReplyTarget } from './reply'
 import { plainText } from './markdownParse'
@@ -1294,12 +1294,13 @@ const TOP_FADE = [0.92, 0.65, 0.35, 0.12, 0]
 /** A quiet surface shared by direct and group conversations. */
 export function ChatWallpaper({ children, alertFeed = false }: { children: React.ReactNode; alertFeed?: boolean }) {
   const wallpaper = useWallpaper()
+  const plainAlertFeed = alertFeed && wallpaper.kind === 'plain'
   const bubbles = useWallpaperBubbles(wallpaper)
   const p = usePalette()
   return (
-    <View style={{ flex: 1, backgroundColor: alertFeed ? p.groupedBg : p.chatBg, overflow: 'hidden' }}>
-      {alertFeed ? null : <WallpaperSurface value={wallpaper} />}
-      <WallpaperBubbles.Provider value={alertFeed ? undefined : bubbles}>
+    <View style={{ flex: 1, backgroundColor: plainAlertFeed ? p.groupedBg : p.chatBg, overflow: 'hidden' }}>
+      {!plainAlertFeed && <WallpaperSurface value={wallpaper} />}
+      <WallpaperBubbles.Provider value={bubbles}>
         <View style={{ flex: 1, width: '100%', maxWidth: 820, alignSelf: 'center', overflow: 'hidden' }}>
           {children}
           {!alertFeed && wallpaper.kind === 'plain' ? (
@@ -1323,7 +1324,7 @@ export function MentionBar({
 }: {
   value: string
   /** `note`: "Lead" or the bot's role, so the right bot is easy to pick. */
-  names: { name: string; letter: string; color: string; note?: string | null }[]
+  names: { name: string; logo?: string; botType?: string; letter: string; color: string; note?: string | null }[]
   onPick: (next: string) => void
 }) {
   const p = usePalette()
@@ -1341,7 +1342,7 @@ export function MentionBar({
           accessibilityLabel={t('chat.mention', { name: n.name })}
           style={[styles.mention, { backgroundColor: p.card, borderColor: p.border }]}
         >
-          <Avatar letter={n.letter} color={n.color} size={18} />
+          {n.botType ? <BotAvatar logo={n.logo} name={n.name} framework={n.botType} accent={n.color} size={18} /> : <Avatar letter={n.letter} color={n.color} size={18} />}
           <Text style={{ color: p.text, marginLeft: 6, fontSize: 14, flexShrink: 1 }} numberOfLines={1}>
             {n.name}
             {n.note ? <Text style={{ color: p.secondary, fontSize: 12 }}>{`  ${n.note}`}</Text> : null}

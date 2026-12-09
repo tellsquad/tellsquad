@@ -1,5 +1,9 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons'
+import { useLocalSearchParams } from 'expo-router'
+import * as viewing from '../src/viewing'
+import * as wallpaper from '../src/wallpaper'
 import { ApiError } from '../src/api'
 import { clearDrafts } from '../src/drafts'
 
@@ -8,7 +12,7 @@ const KEY = 'instance:00000001-aaaa-bbbb-cccc-000000000001'
 jest.mock('expo-router', () => {
   const React = jest.requireActual<typeof import('react')>('react')
   return {
-    useLocalSearchParams: () => ({ id: 'g1', key: 'instance:00000001-aaaa-bbbb-cccc-000000000001' }),
+    useLocalSearchParams: jest.fn(() => ({ id: 'g1', key: 'instance:00000001-aaaa-bbbb-cccc-000000000001' })),
     useFocusEffect: (fn: () => void | (() => void)) => React.useEffect(fn, [fn]),
     usePathname: () => '/chat/x',
     router: { push: () => undefined, back: () => undefined, replace: () => undefined, setParams: () => undefined },
@@ -34,8 +38,12 @@ jest.mock('../src/auth', () => ({
   useAuth: () => ({ api: mockApi, mediaHeaders: () => ({}) }),
 }))
 
+// Expo's default Jest asset stub gives every image the same source.
+jest.mock('../assets/wall-midnight.jpg', () => ({ uri: 'test://wall-midnight.jpg' }))
+
 // The icon font loads from the asset registry, which does not exist under Jest.
 jest.mock('@expo/vector-icons/Ionicons', () => () => null)
+jest.mock('@expo/vector-icons/MaterialCommunityIcons', () => jest.fn(() => null))
 jest.mock('@expo/vector-icons', () => ({ Ionicons: () => null }))
 
 // Native-only pieces with minimal stand-ins.
@@ -69,6 +77,7 @@ function makeApi(overrides: Record<string, jest.Mock> = {}) {
 // eslint-disable-next-line import/first
 import ChatScreen from '../app/chat/[key]'
 import GroupScreen from '../app/group/[id]'
+import GroupsTab from '../app/(tabs)/groups'
 
 async function openChat() {
   await render(
@@ -80,6 +89,86 @@ async function openChat() {
   await waitFor(() => expect(mockApi.chatMessages).toHaveBeenCalled())
   return input
 }
+
+it('renders inferred and saved topic icons on the Groups tab alongside bot counts', async () => {
+  const group = { id: 'groceries', name: '买菜', members: [{ key: 'life', name: 'life' }], lastMessage: null, running: false }
+  const custom = { ...group, id: 'custom', name: 'general', topicIcon: 'book', members: [...group.members, { key: 'support', name: 'Support' }] }
+  mockApi = makeApi({ groups: jest.fn(async () => ({ groups: [group, custom] })) })
+  jest.mocked(MaterialCommunityIcons).mockClear()
+  await render(<SafeAreaProvider initialMetrics={metrics}><GroupsTab /></SafeAreaProvider>)
+  const groceries = within(await screen.findByLabelText('买菜, 1 bot'))
+  const general = within(await screen.findByLabelText('general, 2 bots'))
+  expect(groceries.getByText('1')).toBeVisible()
+  expect(general.getByText('2')).toBeVisible()
+  expect(MaterialCommunityIcons).toHaveBeenCalledWith(expect.objectContaining({ name: 'basket-outline' }), undefined)
+  expect(MaterialCommunityIcons).toHaveBeenCalledWith(expect.objectContaining({ name: 'book-open-variant' }), undefined)
+})
+
+it('shows the coding icon for a key-only notification before a bot lookup succeeds', async () => {
+  mockApi = makeApi({ bots: jest.fn(async () => { throw new Error('offline') }) })
+  jest.mocked(MaterialCommunityIcons).mockClear()
+  await jest.mocked(useLocalSearchParams).withImplementation(() => ({ key: 'coding_workspace:desk' }), async () => {
+    await render(<SafeAreaProvider initialMetrics={metrics}><ChatScreen /></SafeAreaProvider>)
+    await waitFor(() => expect(MaterialCommunityIcons).toHaveBeenCalledWith(expect.objectContaining({ name: 'code-tags' }), undefined))
+  })
+})
+
+it('keeps a white external bot accent readable on its light tile', async () => {
+  mockApi = makeApi()
+  jest.mocked(MaterialCommunityIcons).mockClear()
+  const route = { key: 'inbox_bot:visitors', name: 'Visitors', color: '#ffffff' }
+  await jest.mocked(useLocalSearchParams).withImplementation(() => route, async () => {
+    await render(<SafeAreaProvider initialMetrics={metrics}><ChatScreen /></SafeAreaProvider>)
+    expect(MaterialCommunityIcons).toHaveBeenCalledWith(expect.objectContaining({ name: 'account-group-outline', color: 'rgb(115,115,115)' }), undefined)
+  })
+})
+
+it.each([
+  [{ kind: 'midnight' }, 'test://wall-midnight.jpg'],
+  [{ kind: 'photo', uri: 'file:///wallpaper/photo-0' }, 'file:///wallpaper/photo-0'],
+] as const)('renders the saved %j wallpaper behind hourly reports in an alerts-only chat', async (choice, uri) => {
+  const route = { key: 'inbox_bot:visitors', chattable: '0' }
+  const saved = jest.spyOn(wallpaper, 'useWallpaper').mockReturnValue(choice)
+  const focused = jest.spyOn(viewing, 'canReadConversation').mockReturnValue(true)
+  const title = 'Example shop hourly visitors'
+  const message = {
+    id: 'report-1', role: 'assistant', createdAt: '2026-01-15T13:02:00Z',
+    content: [title, '2026-01-15 12:00–13:00 UTC · 1 visitor', '1 new · 0 returning'].join('\n'),
+    alert: { title, actions: [] }, attachmentName: 'report.html', attachmentUrl: '/reports/example.html',
+  }
+  try {
+    mockApi = makeApi({ chatMessages: jest.fn(async () => ({ messages: [message], busy: false })) })
+    await jest.mocked(useLocalSearchParams).withImplementation(() => route, async () => {
+      await render(<SafeAreaProvider initialMetrics={metrics}><ChatScreen /></SafeAreaProvider>)
+      expect(await screen.findByText('Open report')).toBeTruthy()
+      expect(mockApi.markAlertsRead).toHaveBeenCalledWith(['report-1'], 'visitors')
+      expect(screen.getByText('Alerts only')).toBeTruthy()
+      expect(screen.container.queryAll(node => node.props.source?.uri === uri)).not.toHaveLength(0)
+    })
+  } finally {
+    focused.mockRestore()
+    saved.mockRestore()
+  }
+})
+
+it('keeps alerts unread when only an ordinary reply is visible', async () => {
+  const route = { key: 'inbox_bot:mixed', chattable: '1' }
+  const focused = jest.spyOn(viewing, 'canReadConversation').mockReturnValue(true)
+  try {
+    mockApi = makeApi({ chatMessages: jest.fn(async () => ({ messages: [
+      { id: 'ordinary', role: 'assistant', content: 'A plain reply', createdAt: '2026-01-15T13:02:00Z' },
+      { id: 'silent', role: 'assistant', content: 'NO_REPLY', createdAt: '2026-01-15T13:03:00Z', alert: { title: null, actions: [] } },
+    ], busy: false })) })
+    await jest.mocked(useLocalSearchParams).withImplementation(() => route, async () => {
+      await render(<SafeAreaProvider initialMetrics={metrics}><ChatScreen /></SafeAreaProvider>)
+      expect(await screen.findByText('A plain reply', { exact: false })).toBeTruthy()
+      expect(screen.queryByText('NO_REPLY')).toBeNull()
+      expect(mockApi.markAlertsRead).not.toHaveBeenCalled()
+    })
+  } finally {
+    focused.mockRestore()
+  }
+})
 
 async function typeAndSend(input: Awaited<ReturnType<typeof openChat>>, line: string) {
   await fireEvent.changeText(input, line)

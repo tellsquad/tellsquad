@@ -61,12 +61,12 @@ class CameraDenied extends Error {}
  * lazily, so a build without them (an older APK) reports 'unavailable'
  * instead of crashing.
  */
-export async function pickFile(kind: 'wallpaper' | 'photo' | 'camera' | 'file'): Promise<PickResult> {
+export async function pickFile(kind: 'logo' | 'wallpaper' | 'photo' | 'camera' | 'file'): Promise<PickResult> {
   let file: PickedFile | null
   // The system picker puts the app in the background: no update restart meanwhile.
   setUpdateHold('picker', true)
   try {
-    if (kind === 'photo' || kind === 'wallpaper') file = await pickPhoto(kind)
+    if (kind === 'photo' || kind === 'wallpaper' || kind === 'logo') file = await pickPhoto(kind)
     else file = kind === 'camera' ? await takePhoto() : await pickDocument()
   } catch (e) {
     return { ok: false, reason: e instanceof CameraDenied ? 'denied' : 'unavailable' }
@@ -74,7 +74,7 @@ export async function pickFile(kind: 'wallpaper' | 'photo' | 'camera' | 'file'):
     setUpdateHold('picker', false)
   }
   if (!file) return { ok: false, reason: 'cancelled' }
-  const limit = kind === 'wallpaper' ? PHOTO_FILE_BYTES : MAX_FILE_BYTES
+  const limit = kind === 'logo' ? 5 * MB : kind === 'wallpaper' ? PHOTO_FILE_BYTES : MAX_FILE_BYTES
   if (file.size !== null && file.size > limit) return { ok: false, reason: 'too_large', file }
   return { ok: true, file }
 }
@@ -191,15 +191,29 @@ async function pickDocumentList(max: number): Promise<PickedFile[]> {
   return r.assets.slice(0, max).map((a) => ({ uri: a.uri, name: a.name || 'file', type: a.mimeType || 'application/octet-stream', size: a.size ?? null }))
 }
 
-async function pickPhoto(kind: 'photo' | 'wallpaper'): Promise<PickedFile | null> {
+async function pickPhoto(kind: 'photo' | 'wallpaper' | 'logo'): Promise<PickedFile | null> {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const ImagePicker = require('expo-image-picker') as typeof import('expo-image-picker')
   // Attachments use a compressed copy for sending. A wallpaper stays on this device.
   const r = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ['images'],
     quality: kind === 'wallpaper' ? 1 : PHOTO_QUALITY,
-    base64: kind === 'photo',
+    base64: kind !== 'wallpaper',
   })
+  // Keep transparent logos intact. Use the picker's JPEG for native HEIC/HEIF originals.
+  if (kind === 'logo' && !r.canceled && r.assets[0]) {
+    const asset = r.assets[0]
+    const heic = /^image\/hei[cf]$/i.test(asset.mimeType ?? '') || /\.hei[cf](?:$|[?#])/i.test(asset.fileName || asset.uri)
+    if (heic) return photoFromAsset({ ...asset, mimeType: 'image/heic' })
+    let fileSize = asset.fileSize
+    if (asset.uri.startsWith('file://')) {
+      // Android can report the gallery original's size for a smaller exported file.
+      const fs = require('expo-file-system/legacy') as typeof import('expo-file-system/legacy')
+      const info = await fs.getInfoAsync(asset.uri).catch(() => null)
+      fileSize = info?.exists ? info.size : undefined
+    }
+    return photoFromAsset({ ...asset, base64: null, fileSize })
+  }
   return photoFromPicker(r)
 }
 

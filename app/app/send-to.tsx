@@ -110,7 +110,7 @@ export default function SendTo() {
           <Text style={[styles.section, { color: p.secondary }]}>{t('tabs.groups')}</Text>
           <View style={[styles.group, { backgroundColor: p.card, borderColor: p.border }]}>
             {groupRows.map((g, i) =>
-              row(g.id, <GroupAvatar id={g.id} name={g.name} count={g.members.length} />, g.name, g.members.length ? t('sendTo.botsAnswer') : '', { groupId: g.id, name: g.name }, i),
+              row(g.id, <GroupAvatar logo={g.logo} topicIcon={g.topicIcon} name={g.name} count={g.members.length} />, g.name, g.members.length ? t('sendTo.botsAnswer') : '', { groupId: g.id, name: g.name }, i),
             )}
           </View>
         </>

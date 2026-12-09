@@ -1,6 +1,9 @@
 import type { Messages } from './en'
 
 export const pt: Messages = {
+  'logo.choose': "Escolher logotipo",
+  'logo.remove': "Remover logotipo",
+  'logo.invalid': "Escolha uma imagem PNG, JPEG ou WebP de até 5 MB.",
   'chat.openReport': 'Abrir relatório',
   'conversation.actions': 'Ações da conversa',
   'conversation.share': 'Compartilhar conversa',

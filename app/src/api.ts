@@ -29,6 +29,7 @@ export function sendOutcomeUncertain(error: unknown): boolean {
 const MAX_RECEIPTS_PER_REQUEST = 50
 
 const FRIENDLY: Record<string, MessageKey> = {
+  invalid_logo: 'logo.invalid',
   invalid_grant: 'error.signInExpired',
   rate_limited: 'error.rateLimited',
   not_found: 'error.notFound',
@@ -340,6 +341,15 @@ export function createApi(opts: ApiOptions) {
 
     bots: (forBadge = false) => readList<BotList>('/api/mobile/bots', forBadge),
     setPins: (keys: string[]) => request<{ pins: string[] }>('PUT', '/api/mobile/pins', { keys }),
+    setLogo: async (key: string, file: PickedFile | null) => {
+      const path = `/api/mobile/logos/${enc(key)}`
+      if (!file) return request<{ logo: null }>('DELETE', path)
+      const token = opts.getToken()
+      const form = new FormData()
+      await appendFile(form, file)
+      if (opts.getToken() !== token) throw new ApiError(401, 'unauthorized', t(FRIENDLY.unauthorized))
+      return request<{ logo: string }>('PUT', path, form, true, uploadTimeoutMs(file.size))
+    },
     renameBot: (key: string, name: string) => request<{ name: string | null }>('PATCH', '/api/mobile/bots', { key, name }),
     /** Runs the framework's setup inside the bot, so it can take most of a minute. Under Cloudflare's 100s. */
     /** `harness`: a coding workspace's sub-bot only, the coding agent it runs. */
@@ -353,7 +363,7 @@ export function createApi(opts: ApiOptions) {
         `/api/mobile/chats/${enc(key)}/messages?q=${enc(q)}${session ? `&session=${enc(session)}` : ''}`),
     searchSessions: (q: string) =>
       request<{ matches: { key: string; id: string; snippet: string }[] }>('GET', `/api/mobile/sessions?q=${encodeURIComponent(q)}`),
-    sessions: () => request<{ sessions: SessionItem[] }>('GET', '/api/mobile/sessions'),
+    sessions: () => request<{ sessions: SessionItem[]; logos?: Record<string, string> }>('GET', '/api/mobile/sessions'),
     /** Every file in the person's chats with their own bots, across sessions, newest first. */
     chatFiles: () => request<{ files: ChatFile[] }>('GET', '/api/mobile/chat-files'),
     /** Start, continue, rename ('' goes back to the first question) or delete a session. */
@@ -421,6 +431,8 @@ export function createApi(opts: ApiOptions) {
 
     /** GET /api/mobile/file-bots — the user's file bots. */
     fileBots: () => request<{ fileBots: FileBot[] }>('GET', '/api/mobile/file-bots'),
+    searchSavedChats: (query: string) =>
+      request<{ matches: { fileBotId: string; text: string }[] }>('GET', `/api/mobile/file-bots?q=${enc(query)}`),
     /** POST /api/mobile/file-bots — a new file bot inside one of the user's own bots. */
     createFileBot: (name: string, instanceId: string) => request<{ id: string }>('POST', '/api/mobile/file-bots', { name, instanceId }),
     renameFileBot: (id: string, name: string) => request<{ id: string }>('PATCH', `/api/mobile/file-bots/${enc(id)}`, { name }),
@@ -571,8 +583,8 @@ export function createApi(opts: ApiOptions) {
 
     alerts: (filter: AlertFilter = 'all', before?: string) =>
       request<AlertList>('GET', `/api/mobile/alerts?filter=${filter}${before ? `&before=${enc(before)}` : ''}`),
-    markAlertsRead: (ids: string[] | 'all') =>
-      request<{ updated: number }>('POST', '/api/mobile/alerts/read', ids === 'all' ? { all: true } : { ids }),
+    markAlertsRead: (ids: string[] | 'all', inboxBotId?: string) =>
+      request<{ updated: number }>('POST', '/api/mobile/alerts/read', ids === 'all' ? { all: true } : { ids, inboxBotId }),
     deleteAlerts: (ids: string[] | 'read') =>
       request<{ deleted: number }>('POST', '/api/mobile/alerts/delete', ids === 'read' ? { read: true } : { ids }),
     muteAlert: (id: string, minutes = 60) => request<{ mutedUntil: string }>('POST', `/api/mobile/alerts/${enc(id)}/mute`, { minutes }),

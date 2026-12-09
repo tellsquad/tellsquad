@@ -1,6 +1,9 @@
 import type { Messages } from './en'
 
 export const ar: Messages = {
+  'logo.choose': "اختيار شعار",
+  'logo.remove': "إزالة الشعار",
+  'logo.invalid': "اختر صورة PNG أو JPEG أو WebP بحجم لا يتجاوز 5 ميغابايت.",
   'chat.openReport': 'فتح التقرير',
   'conversation.actions': 'إجراءات المحادثة',
   'conversation.share': 'مشاركة المحادثة',

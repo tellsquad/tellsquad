@@ -5,6 +5,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { errorMessage } from './hooks'
 import { cacheMedia, cachedMedia, forgetMedia } from './mediaCache'
 import { copyImage, type ImageSrc, type LocalImage, localImage, openImageWith, saveImage } from './imageActions'
+import { ActionSheet } from './ActionSheet'
+import { rightClick } from './rightClick'
+import { copyDesktopImage, downloadDesktopImage } from './desktopImageActions'
 import { toast } from './toast'
 import { clampOffset, distance, MIN_ZOOM, pinchZoom, TAP_ZOOM } from './zoom'
 import { dragOffset, swipeStep } from './galleryLogic'
@@ -62,6 +65,19 @@ export function ImageViewer({
   const shownNow = useRef(visible)
   shownNow.current = visible
   const [busy, setBusy] = useState<Action | null>(null)
+  const [menu, setMenu] = useState(false)
+  const [feedback, setFeedback] = useState('')
+  const opening = useRef(0)
+  useEffect(() => {
+    setFeedback('')
+    setMenu(false)
+    return () => { opening.current++ }
+  }, [visible, pictureKey ?? source.uri])
+  useEffect(() => {
+    if (!feedback) return
+    const timer = setTimeout(() => setFeedback(''), 3500)
+    return () => clearTimeout(timer)
+  }, [feedback])
   const pic = useViewerPicture(source, visible)
   // The picture as a file, fetched on the first action of each opening.
   const local = useRef<Promise<LocalImage> | null>(null)
@@ -71,7 +87,19 @@ export function ImageViewer({
   const act = async (action: Action) => {
     if (busy) return
     setBusy(action)
+    const current = opening.current
     try {
+      if (Platform.OS === 'web') {
+        setFeedback('')
+        const original = pic.full ? { uri: pic.full } : source
+        if (action === 'copy') {
+          await copyDesktopImage(original)
+          if (opening.current === current) setFeedback(t('image.copied'))
+        } else if (action === 'save') {
+          await downloadDesktopImage(original, name)
+        }
+        return
+      }
       // The full picture once it is on this device; otherwise downloaded for the action.
       local.current ??= localImage(pic.full?.startsWith('file://') ? { uri: pic.full } : source, name)
       const img = await local.current.catch((e: unknown) => {
@@ -87,7 +115,9 @@ export function ImageViewer({
         await openImageWith(img)
       }
     } catch (e) {
-      toast(errorMessage(e))
+      if (Platform.OS === 'web') {
+        if (opening.current === current) setFeedback(e instanceof Error && e.message ? e.message : errorMessage(e))
+      } else toast(errorMessage(e))
     } finally {
       setBusy(null)
     }
@@ -328,7 +358,7 @@ export function ImageViewer({
   )
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={menu ? () => setMenu(false) : onClose} statusBarTranslucent>
       <View
         style={styles.viewer}
         onLayout={(e) => {
@@ -336,9 +366,18 @@ export function ImageViewer({
           s.h = e.nativeEvent.layout.height
         }}
         {...responder.panHandlers}
+        {...rightClick(() => {
+          if (s.closeTimer) clearTimeout(s.closeTimer)
+          s.closeTimer = null
+          s.lastTap = 0
+          s.moved = true
+          if (!busy) setMenu(true)
+        })}
       >
         <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ translateX: tx }, { translateY: ty }, { scale: zoom }] }]}>
-          {pic.preview && !pic.fullLoaded ? <Image source={{ uri: pic.preview }} style={styles.image} resizeMode="contain" accessibilityLabel={t('image.alt')} /> : null}
+          {pic.preview && !pic.fullLoaded ? (
+            <Image source={{ uri: pic.preview }} style={styles.image} resizeMode="contain" accessibilityLabel={t('image.alt')} onError={pic.onPreviewError} />
+          ) : null}
           {pic.fullSource ? (
             <Image
               source={pic.fullSource}
@@ -398,6 +437,20 @@ export function ImageViewer({
           <Ionicons name={FLIP > 0 ? 'chevron-forward' : 'chevron-back'} size={26} color="#ffffff" />
         </Pressable>
       ) : null}
+      {feedback ? (
+        <View pointerEvents="none" style={[styles.feedback, { bottom: insets.bottom + 66 }]}>
+          <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.actionLabel}>{feedback}</Text>
+        </View>
+      ) : null}
+      {menu && visible ? (
+        <ActionSheet
+          visible
+          title={name}
+          options={actions.map(a => ({ label: a.label, icon: a.icon, onPress: () => void act(a.key) }))}
+          cancel
+          onClose={() => setMenu(false)}
+        />
+      ) : null}
       <View style={[styles.bar, { bottom: insets.bottom + 16 }]}>
         {actions.map((a) => (
           <Pressable
@@ -436,6 +489,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(255,255,255,0.35)',
   },
+  feedback: { position: 'absolute', alignSelf: 'center', maxWidth: '92%', paddingVertical: 8, paddingHorizontal: 14, borderRadius: 14, backgroundColor: '#191919' },
   actionLabel: { color: '#ffffff', fontSize: 15, fontWeight: '500' },
   position: {
     position: 'absolute',
@@ -476,8 +530,8 @@ const styles = StyleSheet.create({
   },
 })
 
-type Got = { key: string; preview: string | null; full: string | null; fullFailed: boolean; loaded: boolean }
-const fresh = (key: string): Got => ({ key, preview: null, full: null, fullFailed: false, loaded: false })
+type Got = { key: string; preview: string | null; previewFailed: boolean; full: string | null; fullFailed: boolean; loaded: boolean }
+const fresh = (key: string): Got => ({ key, preview: null, previewFailed: false, full: null, fullFailed: false, loaded: false })
 
 /**
  * What the viewer draws. With a smaller copy (source.preview): that copy at once, and the full
@@ -490,8 +544,12 @@ function useViewerPicture(source: ImageSrc, visible: boolean) {
   const [got, setGot] = useState<Got>(() => fresh(key))
   const cur = got.key === key ? got : fresh(key)
   const update = (k: string, change: Partial<Got>) => setGot((g) => ({ ...(g.key === k ? g : fresh(k)), ...change }))
+  // The picture on screen now: an error from one swiped past must not touch the next one's state.
+  const shownKey = useRef(key)
+  shownKey.current = key
   const remotePreview = !!source.preview && /^https?:\/\//i.test(source.preview)
-  const preview = source.preview ? (cur.preview ?? (remotePreview ? cachedMedia(source.preview) : source.preview)) : null
+  // A smaller copy that would not draw (the device cleared it) is dropped: the spinner shows instead of a blank screen.
+  const preview = source.preview && !cur.previewFailed ? (cur.preview ?? (remotePreview ? cachedMedia(source.preview) : source.preview)) : null
   const full = source.preview ? (cur.full ?? cachedMedia(source.uri)) : null
   useEffect(() => {
     if (!visible || !source.preview) return
@@ -524,6 +582,10 @@ function useViewerPicture(source: ImageSrc, visible: boolean) {
     fullSource,
     fullLoaded: cur.loaded,
     onFullLoad: () => update(key, { loaded: true }),
+    onPreviewError: () => {
+      if (remotePreview && source.preview) void forgetMedia(source.preview)
+      if (shownKey.current === key) update(key, { preview: null, previewFailed: true })
+    },
     // The kept copy would not open (the device cleared it): drop it and show it from the network.
     onFullError: () => {
       if (!source.preview || !full) return

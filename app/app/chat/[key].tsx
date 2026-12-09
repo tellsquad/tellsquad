@@ -13,7 +13,7 @@ import { ChatSearch } from '../../src/ChatSearch'
 import { ConversationActions } from '../../src/ConversationActions'
 import { canExportMessage } from '../../src/conversationText'
 import { useVoiceInput } from '../../src/useVoiceInput'
-import { canReadConversation, setViewing, useConversationWindowFocus } from '../../src/viewing'
+import { canReadConversation, isViewing, setViewing, useConversationWindowFocus } from '../../src/viewing'
 import { chatReadPoint, markChatSeen } from '../../src/chatSeen'
 import { AttachSheet, Bubble, ChatHeader, ChatIntro, ChatWallpaper, Composer, DaySeparator, SelectionLayer, StarterChip, groupEdges } from '../../src/chatUi'
 import { currentStep } from '../../src/steps'
@@ -22,7 +22,7 @@ import { usePalette } from '../../src/theme'
 import { use24HourClock } from '../../src/preferences'
 import { useDraft } from '../../src/drafts'
 import { idsToAsk, journalDrop, journalEnd, journalLetGo, journalPeek, journalStart, reconcileUnsent, recoverReceipt, restoreFailure, retryable, tooOldToRetry, waitForReceipt, withSendIds as withIds, type Checkable } from '../../src/sendJournal'
-import { Avatar, Banner, SmallButton } from '../../src/ui'
+import { BotAvatar, Banner, SmallButton } from '../../src/ui'
 import { WheelFlip } from '../../modules/wheel-flip'
 import { ApiError, friendlyMessage, codingAttachmentText, MAX_SEND_TEXT, newSendId, sendOutcomeUncertain } from '../../src/api'
 import { ActionSheet, type SheetOption } from '../../src/ActionSheet'
@@ -34,7 +34,7 @@ import { useWebFileIntake } from '../../src/webFileIntake'
 import { takeDelivery } from '../../src/share'
 import { deliverLateSend, onLateSend } from '../../src/lateSends'
 import { addInFlight, inFlight as sendsOnTheWay, markLanded, pruneLanded, removeInFlight, useInFlight, type Flight } from '../../src/inFlight'
-import { TYPE_COLORS, TYPE_LABELS } from '../../src/theme'
+import { TYPE_LABELS } from '../../src/theme'
 import { setUpdateHold, withUpdateHold } from '../../src/updateHold'
 import { directQuoteTarget, directReplyLinks } from '../../src/chatGroups'
 import { ReplyContext, showReplyExcerpt, useVisibleReplies } from '../../src/ReplyContext'
@@ -58,6 +58,10 @@ const SLOW_REPLY_MS = 12_000
  */
 // `session`: the one it was typed in, which it goes to even if another is shown by then.
 type LocalMessage = ChatMessage & { file?: PickedFile; codingFile?: boolean; caption?: string; batch?: string; hold?: boolean; batchIndex?: number; session?: string; sendId?: string }
+
+function shownInTranscript(message: ChatMessage): boolean {
+  return message.role === 'user' || !isSilentReply(message.content)
+}
 
 /** The server's copy of a line sent from here: same text, and the same file (or none). */
 function sameLine(server: ChatMessage, local: LocalMessage): boolean {
@@ -94,12 +98,10 @@ export default function ChatScreen() {
   const [sendingHere, setSending] = useState(false)
 
   // Opened from a notification or a link, the screen has only the key: look the bot up.
-  const [found, setFound] = useState<InboxBot | null>(null)
+  const [found, setFound] = useState<InboxBot | null>(() => readCache<{ bots: InboxBot[] }>('bots')?.bots.find(b => b.key === key) ?? null)
   // Only trust a lookup for the key on screen now.
   const bot = found && found.key === key ? found : null
-  const lookUp = !params.name
-  useEffect(() => {
-    if (!lookUp) return
+  useFocusEffect(useCallback(() => {
     let alive = true
     void api
       .bots()
@@ -110,11 +112,10 @@ export default function ChatScreen() {
     return () => {
       alive = false
     }
-  }, [api, key, lookUp])
+  }, [api, key]))
   const name = params.name || bot?.name || t('nav.bot')
-  const color = params.color || bot?.color || (bot ? TYPE_COLORS[bot.type] : null) || '#64748b'
-  const letter = params.letter || bot?.avatarLetter || name.slice(0, 1).toUpperCase()
   const type = (params.type || bot?.type) as keyof typeof TYPE_LABELS | undefined
+  const avatarFramework = type || key.split(':')[0]
   const kind = type && type !== 'inbox_bot' ? TYPE_LABELS[type] : null
   const statusLine = params.status || bot?.status || null
   const chattable = params.chattable ? params.chattable !== '0' : bot ? bot.chattable : true
@@ -249,10 +250,10 @@ export default function ChatScreen() {
         savedList.current = { key: cacheKey, list: r.messages }
       }
       // An external bot's alerts read here count as read.
-      const fresh = r.messages.filter((m) => m.alert && !markedRead.current.has(m.id)).map((m) => m.id)
-      if (fresh.length && canReadConversation()) {
+      const fresh = r.messages.filter(m => m.alert && shownInTranscript(m) && !markedRead.current.has(m.id)).map(m => m.id)
+      if (fresh.length && !asked && isViewing({ type: 'chat', key }) && canReadConversation()) {
         for (const id of fresh) markedRead.current.add(id)
-        api.markAlertsRead(fresh).catch(() => {
+        api.markAlertsRead(fresh, key.startsWith('inbox_bot:') ? key.slice('inbox_bot:'.length) : undefined).catch(() => {
           for (const id of fresh) markedRead.current.delete(id)
         })
       }
@@ -775,8 +776,8 @@ export default function ChatScreen() {
   const reversed = useMemo(
     () =>
       earlier
-        ? messages.filter((m) => m.role === 'user' || !isSilentReply(m.content)).reverse()
-        : [...[...messages.filter((m) => m.role === 'user' || !isSilentReply(m.content)), ...failedLocal].sort((a, b) => a.createdAt.localeCompare(b.createdAt)), ...queue].reverse(),
+        ? messages.filter(shownInTranscript).reverse()
+        : [...[...messages.filter(shownInTranscript), ...failedLocal].sort((a, b) => a.createdAt.localeCompare(b.createdAt)), ...queue].reverse(),
     [messages, failedLocal, queue, earlier],
   )
 
@@ -974,7 +975,7 @@ export default function ChatScreen() {
     <SafeAreaView style={{ flex: 1, backgroundColor: p.chatBg, overflow: 'hidden' }} edges={['top', 'bottom']}>
       <ChatHeader
         hideBack={desktopSplit}
-        avatar={<Avatar letter={letter} color={color} size={34} />}
+        avatar={<BotAvatar logo={bot?.logo} name={name} framework={avatarFramework} accent={params.color || bot?.color} size={34} />}
         title={name}
         onPressTitle={() => router.push({ pathname: '/bot/[key]', params: { key } })}
         titleHint={t('chats.botSettings')}
@@ -1057,7 +1058,7 @@ export default function ChatScreen() {
         ) : null}
         {loaded && reversed.length === 0 && !showTyping ? (
           <ChatIntro
-            avatar={<Avatar letter={letter} color={color} size={72} />}
+            avatar={<BotAvatar logo={bot?.logo} name={name} framework={avatarFramework} accent={params.color || bot?.color} size={72} />}
             title={name}
             subtitle={kind ? t('chat.kindBot', { kind }) : null}
             hint={!chattable ? t('chat.hintAlerts', { name }) : coding ? t('chat.hintCoding') : t('chat.hintChat')}

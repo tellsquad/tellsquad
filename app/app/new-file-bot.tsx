@@ -4,8 +4,8 @@ import { router } from 'expo-router'
 import { useApi } from '../src/auth'
 import { errorMessage, useLoad } from '../src/hooks'
 import { statusWord } from '../src/chatList'
-import { TYPE_COLORS, usePalette } from '../src/theme'
-import { Avatar, Banner } from '../src/ui'
+import { usePalette } from '../src/theme'
+import { BotAvatar, Banner } from '../src/ui'
 import { t } from '../src/i18n'
 
 /** A new file bot: a name, and which of your own bots keeps the files. */
@@ -72,7 +72,7 @@ export default function NewFileBot() {
                 style={({ pressed }) => [styles.row, i > 0 && { borderTopColor: p.border, borderTopWidth: StyleSheet.hairlineWidth }, pressed && { backgroundColor: p.chip }]}
               >
                 <View style={[styles.radio, { borderColor: on ? p.primary : p.secondary, borderWidth: on ? 6 : 2 }]} />
-                <Avatar letter={b.avatarLetter} color={b.color || TYPE_COLORS[b.type]} size={32} />
+                <BotAvatar logo={b.logo} name={b.name} framework={b.type} accent={b.color} size={32} />
                 <View style={{ flex: 1, marginLeft: 10 }}>
                   <Text style={{ color: p.text, fontSize: 15, fontWeight: '600' }} numberOfLines={1}>{b.name}</Text>
                   <Text style={{ color: p.secondary, fontSize: 12, marginTop: 1 }}>{statusWord(b.status)}</Text>

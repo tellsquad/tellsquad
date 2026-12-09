@@ -10,7 +10,7 @@ import { CODING_FILE_BYTES, isImageName, tooLargeMessage } from '../src/pickFile
 import { clearShare, currentShare, deliverShare, dropShare, shareTargets, type ShareTarget } from '../src/share'
 import { TYPE_COLORS, usePalette } from '../src/theme'
 import { setUpdateHold } from '../src/updateHold'
-import { Avatar, Banner, GroupAvatar, SmallButton } from '../src/ui'
+import { BotAvatar, Banner, GroupAvatar, SmallButton } from '../src/ui'
 import { SavedAvatar } from '../src/SavedAvatar'
 import { t, tn } from '../src/i18n'
 
@@ -141,11 +141,11 @@ export default function ShareScreen() {
               style={({ pressed }) => [styles.row, { backgroundColor: pressed ? p.chip : p.card, borderBottomColor: p.border }]}
             >
               {item.kind === 'group' ? (
-                <GroupAvatar id={item.group.id} name={item.group.name} count={item.group.members.length} size={34} />
+                <GroupAvatar logo={item.group.logo} topicIcon={item.group.topicIcon} name={item.group.name} count={item.group.members.length} size={34} />
               ) : item.kind === 'saved' ? (
                 <SavedAvatar size={34} />
               ) : (
-                <Avatar letter={item.bot.avatarLetter} color={item.bot.color || TYPE_COLORS[item.bot.type]} size={34} />
+                <BotAvatar logo={item.bot.logo} name={item.bot.name} framework={item.bot.type} accent={item.bot.color} size={34} />
               )}
               <View style={{ flex: 1, marginLeft: 12 }}>
                 <Text style={{ color: p.text, fontSize: 16 }} numberOfLines={1}>

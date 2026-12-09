@@ -130,8 +130,8 @@ function GroupRow({ group, now, unread }: { group: GroupListItem; now: Date; unr
       onPress={() => router.push({ pathname: '/group/[id]', params: { id: group.id } })}
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.chip }]}
     >
-      <StatusMark status={groupRowStatus(group, unread)}>
-        <GroupAvatar id={group.id} name={group.name} count={group.members.length} />
+      <StatusMark tile status={groupRowStatus(group, unread)}>
+        <GroupAvatar logo={group.logo} topicIcon={group.topicIcon} name={group.name} count={group.members.length} />
       </StatusMark>
       <View style={[styles.body, { borderBottomColor: p.border }]}>
         <View style={styles.top}>

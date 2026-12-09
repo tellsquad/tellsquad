@@ -8,7 +8,7 @@ import { statusWord } from '../src/chatList'
 import { uniqueMemberNames } from '../src/mentions'
 import { usePalette } from '../src/theme'
 import { setUpdateHold } from '../src/updateHold'
-import { Avatar, Banner, SmallButton } from '../src/ui'
+import { BotAvatar, Banner, SmallButton } from '../src/ui'
 import type { InboxBot } from '../src/types'
 import { t, tn } from '../src/i18n'
 
@@ -149,7 +149,7 @@ export default function NewGroup() {
               accessibilityState={{ checked: i >= 0 }}
               style={({ pressed }) => [styles.row, { backgroundColor: pressed ? p.chip : p.card, borderBottomColor: p.border }]}
             >
-              <Avatar letter={item.avatarLetter} color={item.color} size={34} />
+              <BotAvatar logo={item.logo} name={item.name} framework={item.type} accent={item.color} size={34} />
               <View style={{ flex: 1, marginLeft: 12 }}>
                 <Text style={{ color: p.text, fontSize: 16 }} numberOfLines={1}>
                   {item.name}

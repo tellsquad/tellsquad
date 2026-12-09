@@ -19,6 +19,7 @@ import { limitMb, pickDocuments, pickFiles } from '../../src/pickFile'
 import { takeDelivery } from '../../src/share'
 import { pasteImageFile, usePastedPicture, useClipboardImage, type PasteResult } from '../../src/pasteImage'
 import { useWebFileIntake } from '../../src/webFileIntake'
+import { downloadBlobUrl } from '../../src/desktopDownload'
 import { downloadToPhone, openInOtherApp, saveToPhone } from '../../src/fileActions'
 import { FILE_BOT_MAX_BYTES, fileKind, formatBytes } from '../../src/fileBots'
 import { MAX_NOTE_CHARS, PICTURE_RETRIES, afterPictureError, filterSaved, isSavedPicture, pictureGaveUp, savedPictureUrl, splitNote, whileStarting, type PictureLoad, type SavedTab } from '../../src/savedChat'
@@ -48,7 +49,7 @@ const PICTURE_RETRY_MS = 5000
  * sends themselves, newest at the bottom. The files sit in a folder on one of their own bots.
  */
 export default function SavedChatScreen() {
-  const { id, name: initialName } = useLocalSearchParams<{ id: string; name?: string }>()
+  const { id, name: initialName, q } = useLocalSearchParams<{ id: string; name?: string; q?: string }>()
   const { api, mediaHeaders } = useAuth()
   const p = usePalette()
   const now = useNow()
@@ -56,8 +57,8 @@ export default function SavedChatScreen() {
   const bot = bots.data?.fileBots.find((b) => b.id === id)
   const items = useLoad(() => api.fileBotFiles(id), { cacheKey: `file-bot-files:${id}` })
   const [tab, setTab] = useState<SavedTab>('all')
-  const [searching, setSearching] = useState(false)
-  const [query, setQuery] = useState('')
+  const [searching, setSearching] = useState(!!q)
+  const [query, setQuery] = useState(q ?? '')
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [attaching, setAttaching] = useState(false)
@@ -319,6 +320,12 @@ export default function SavedChatScreen() {
           { label: t('files.delete'), icon: 'trash-outline', danger: true, onPress: () => remove(sheet) },
         ]
       : [
+          ...(Platform.OS === 'web'
+            ? [{ label: t('conversation.download'), icon: 'download-outline' as const, onPress: act(async () => {
+                const file = await fetchFile(sheet)
+                downloadBlobUrl(file.uri, sheet.name)
+              }) }]
+            : []),
           { label: t('files.copyLink'), icon: 'link-outline', onPress: () => setLinkFor(sheet) },
           { label: t('files.sendToApp'), icon: 'share-outline', onPress: opensAsDesktopPdf(sheet)
             ? () => void openDesktopPdf(sheet)
@@ -672,10 +679,17 @@ function SavedPicture({ fileBotId, item }: { fileBotId: string; item: FileBotFil
   )
 }
 
-/** Full screen: the original picture, for zooming in. */
+/**
+ * Full screen: the bubble's smaller copy at once (already on this device), and the original,
+ * for zooming in, swapped in when it has downloaded. Without the smaller copy the viewer sat
+ * on a spinner until a several-MB original came all the way from the bot.
+ */
 function SavedPictureViewer({ fileBotId, item, onClose }: { fileBotId: string; item: FileBotFile; onClose: () => void }) {
   const { mediaHeaders } = useAuth()
-  const source = useMemo(() => ({ uri: savedPictureUrl(fileBotId, item.id), headers: mediaHeaders() }), [fileBotId, item.id, mediaHeaders])
+  const source = useMemo(
+    () => ({ uri: savedPictureUrl(fileBotId, item.id), headers: mediaHeaders(), preview: savedPictureUrl(fileBotId, item.id, PREVIEW_WIDTH) }),
+    [fileBotId, item.id, mediaHeaders],
+  )
   return <ImageViewer source={source} name={item.name} visible onClose={onClose} pictureKey={savedPictureUrl(fileBotId, item.id)} />
 }
 

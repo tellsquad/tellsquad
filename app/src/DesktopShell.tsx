@@ -16,8 +16,8 @@ import { replyBody } from './reply'
 import { SavedAvatar } from './SavedAvatar'
 import { chatRowKey, isUnreadFriend, withSavedChats } from './savedChat'
 import { badgeText, isUnreadChat, useTabBadge } from './tabBadges'
-import { TYPE_COLORS, usePalette } from './theme'
-import { Avatar, Badge, GroupAvatar, StatusMark } from './ui'
+import { usePalette } from './theme'
+import { BotAvatar, Badge, GroupAvatar, StatusMark } from './ui'
 
 export const DESKTOP_RAIL_WIDTH = 900
 export const DESKTOP_SPLIT_WIDTH = 960
@@ -185,8 +185,8 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
                     selected ? { backgroundColor: p.chipActive } : pressed ? { backgroundColor: p.chip } : null,
                   ]}
                 >
-                  <StatusMark status={botRowStatus(bot, chatSeen[bot.key])} size={38}>
-                    <Avatar letter={bot.avatarLetter} color={bot.color || TYPE_COLORS[bot.type]} size={38} />
+                  <StatusMark tile status={botRowStatus(bot, chatSeen[bot.key])} size={38}>
+                    <BotAvatar logo={bot.logo} name={bot.name} framework={bot.type} accent={bot.color} size={38} />
                   </StatusMark>
                   <View style={styles.miniBody}>
                     <View style={styles.miniTop}>
@@ -282,8 +282,8 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
                   selected ? { backgroundColor: p.chipActive } : pressed ? { backgroundColor: p.chip } : null,
                 ]}
               >
-                <StatusMark status={groupRowStatus(g, unread)} size={38}>
-                  <GroupAvatar id={g.id} name={g.name} count={g.members.length} size={38} />
+                <StatusMark tile status={groupRowStatus(g, unread)} size={38}>
+                  <GroupAvatar logo={g.logo} topicIcon={g.topicIcon} name={g.name} count={g.members.length} size={38} />
                 </StatusMark>
                 <View style={styles.miniBody}>
                   <View style={styles.miniTop}>

@@ -16,7 +16,7 @@ import { openSession } from '../../src/navigation'
 import { TextPrompt } from '../../src/TextPrompt'
 import { toast } from '../../src/toast'
 import { usePalette } from '../../src/theme'
-import { Avatar, Banner, EmptyState, FilterChip as Chip, FilterChipBar, GroupAvatar, LargeTitle, ListSearch, SettingsButton, SmallButton } from '../../src/ui'
+import { BotAvatar, Banner, EmptyState, FilterChip as Chip, FilterChipBar, GroupAvatar, LargeTitle, ListSearch, SettingsButton, SmallButton } from '../../src/ui'
 import { previewText } from '../../src/markdownParse'
 import { replyBody } from '../../src/reply'
 import type { BotList, GroupListItem, InboxBot, SessionItem } from '../../src/types'
@@ -188,7 +188,7 @@ export default function Sessions() {
           ) : item.kind === 'group' ? (
             <GroupSessionRow group={item.group} now={now} />
           ) : (
-            <SessionRowView session={item.session} snippet={item.snippet} query={trimmed} now={now} onOptions={setMenuFor} />
+            <SessionRowView session={{ ...item.session, logo: data?.logos?.[item.session.key] }} snippet={item.snippet} query={trimmed} now={now} onOptions={setMenuFor} />
           )
         }
       />
@@ -252,7 +252,7 @@ function GroupSessionRow({ group: g, now }: { group: GroupListItem; now: Date })
       accessibilityRole="button"
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.chip }]}
     >
-      <GroupAvatar id={g.id} name={g.name} count={g.members.length} />
+      <GroupAvatar logo={g.logo} topicIcon={g.topicIcon} name={g.name} count={g.members.length} />
       <View style={[styles.body, { borderBottomColor: p.border }]}>
         <View style={[styles.top, { alignItems: 'flex-start' }]}>
           <Text style={[styles.title, { color: p.text }]} numberOfLines={1}>
@@ -293,7 +293,7 @@ function SessionRowView({
       accessibilityHint={t('sessions.rowHint')}
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.chip }]}
     >
-      <Avatar letter={s.avatarLetter} color={s.color} />
+      <BotAvatar logo={s.logo} name={s.botName} framework={s.framework} />
       <View style={[styles.body, { borderBottomColor: p.border }]}>
         <View style={[styles.top, { alignItems: 'flex-start' }]}>
           <Text style={[styles.title, { color: p.text }]} numberOfLines={1}>

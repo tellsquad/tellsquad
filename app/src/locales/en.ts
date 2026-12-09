@@ -7,6 +7,9 @@
  * tn(key, n) picks the variant for n and fills `{count}`.
  */
 export const en = {
+  'logo.choose': "Choose logo",
+  'logo.remove': "Remove logo",
+  'logo.invalid': "Choose a PNG, JPEG, or WebP image up to 5 MB.",
   'chat.openReport': 'Open report',
   'conversation.actions': 'Conversation actions',
   'conversation.share': 'Share conversation',

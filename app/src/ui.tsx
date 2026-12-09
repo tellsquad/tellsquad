@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Animated, Easing, Platform, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from 'react-native'
+import { Animated, Easing, Image, Platform, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from 'react-native'
 import { router } from 'expo-router'
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons'
+import { botRole } from './botRole'
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { groupColor, groupLetter } from './groupAvatar'
+import { groupAvatar } from './groupAvatar'
 import { usePalette } from './theme'
 import { formatDate, t } from './i18n'
 import { formatClock } from './preferences'
@@ -16,12 +18,33 @@ export function Avatar({ letter, color, size = 38 }: { letter: string; color: st
   )
 }
 
+function LogoImage({ uri, size }: { uri: string; size: number }) {
+  return <Image accessible={false} source={{ uri }} resizeMode="contain" style={{ width: size, height: size, borderRadius: size * 0.3 }} />
+}
+
+export function BotAvatar({ logo, name, framework, accent, size = 38 }: { logo?: string; name: string; framework?: string; accent?: string; size?: number }) {
+  const { glyph, color, background } = botRole(name, framework)
+  // External bots can have an owner-selected accent. Keep it recognizable in
+  // both themes, with enough contrast even for very light chosen colours.
+  const tint = framework === 'inbox_bot' && accent && /^#[0-9a-f]{6}$/i.test(accent)
+    ? [1, 3, 5].map(start => parseInt(accent.slice(start, start + 2), 16))
+    : null
+  const ink = tint ? `rgb(${tint.map(channel => Math.round(channel * 0.45)).join(',')})` : color
+  const tile = tint ? `rgb(${tint.map(channel => Math.round(223 + channel * 32 / 255)).join(',')})` : background
+  return (
+    <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      style={[styles.avatar, { width: size, height: size, borderRadius: size * 0.3, backgroundColor: tile }]}>
+      {logo ? <LogoImage uri={logo} size={size} /> : <MaterialCommunityIcons name={glyph} size={Math.round(size * 0.62)} color={ink} />}
+    </View>
+  )
+}
+
 /**
  * The working / done mark on an avatar in the Chats and Groups lists: a blue outline and a
  * turning badge while a bot answers, a green tick once the answer is in and not yet opened.
  * Top-right, clear of a group's member badge.
  */
-export function StatusMark({ status, size = 38, children }: { status: 'working' | 'done' | null; size?: number; children: React.ReactNode }) {
+export function StatusMark({ status, size = 38, tile = false, children }: { status: 'working' | 'done' | null; size?: number; tile?: boolean; children: React.ReactNode }) {
   const p = usePalette()
   const turn = useRef(new Animated.Value(0)).current
   useEffect(() => {
@@ -40,7 +63,7 @@ export function StatusMark({ status, size = 38, children }: { status: 'working' 
     >
       {children}
       {status === 'working' ? (
-        <View pointerEvents="none" style={[styles.markOutline, { borderColor: p.primary, borderRadius: size / 2 + 3 }]} />
+        <View pointerEvents="none" style={[styles.markOutline, { borderColor: p.primary, borderRadius: size * (tile ? 0.3 : 0.5) + 3 }]} />
       ) : null}
       {status ? (
         <View pointerEvents="none" style={[styles.markBadge, { width: badge, height: badge, borderRadius: badge / 2, top: -badge * 0.12, right: -badge * 0.12, backgroundColor: status === 'done' ? STATUS_DONE : p.bg, borderColor: p.bg }]}>
@@ -58,9 +81,10 @@ export function StatusMark({ status, size = 38, children }: { status: 'working' 
 /** Green for "answer ready": a shade that reads on both the light and the dark list. */
 const STATUS_DONE = '#16a34a'
 
-/** A group's own tile (its colour and first letter) with a badge saying how many bots are in it. */
-export function GroupAvatar({ id, name, count, size = 38 }: { id: string; name: string; count: number; size?: number }) {
+/** Group topic tile with a badge showing the number of bots. */
+export function GroupAvatar({ logo, topicIcon, name, count, size = 38 }: { logo?: string; topicIcon?: string | null; name: string; count: number; size?: number }) {
   const p = usePalette()
+  const { glyph, color, background } = groupAvatar(name, topicIcon)
   const badge = Math.max(13, Math.round(size * 0.3))
   return (
     <View
@@ -68,7 +92,11 @@ export function GroupAvatar({ id, name, count, size = 38 }: { id: string; name: 
       accessible
       accessibilityLabel={`${name}, ${count} ${count === 1 ? 'bot' : 'bots'}`}
     >
-      <Avatar letter={groupLetter(name)} color={groupColor(id)} size={size} />
+      <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+        style={[styles.avatar, { width: size, height: size, borderRadius: size * 0.3, backgroundColor: background }]}>
+        {logo ? <LogoImage uri={logo} size={size} /> : <MaterialCommunityIcons name={glyph} size={Math.round(size * 0.6)} color={color}
+          style={count > 0 && { marginRight: size * 0.07, marginBottom: size * 0.08 }} />}
+      </View>
       {count > 0 ? (
         // Tucked tightly onto the bottom-right corner so it never crowds row text or dividers.
         <View style={[styles.groupBadgeRing, { backgroundColor: p.bg, right: -4, bottom: -3 }]}>

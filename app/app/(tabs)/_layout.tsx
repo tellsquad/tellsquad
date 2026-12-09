@@ -1,9 +1,7 @@
-import type React from 'react'
-import { useEffect } from 'react'
-import { Platform, StyleSheet, useWindowDimensions, type ColorValue } from 'react-native'
+import { useEffect, useState } from 'react'
+import { Platform, StyleSheet, useWindowDimensions } from 'react-native'
 import { Tabs } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import Ionicons from '@expo/vector-icons/Ionicons'
 import { useApi } from '../../src/auth'
 import { baselineChats, useChatSeen } from '../../src/chatSeen'
 import { DESKTOP_RAIL_WIDTH, DesktopNavRail, type NavSection } from '../../src/DesktopShell'
@@ -13,16 +11,9 @@ import { useLoad } from '../../src/hooks'
 import { t } from '../../src/i18n'
 import { rememberTab } from '../../src/lastTab'
 import { isUnreadFriend } from '../../src/savedChat'
+import { tabIcon } from '../../src/tabIcon'
 import { badgeText, setTabBadge, unreadChatCount, useTabBadge } from '../../src/tabBadges'
-import { usePalette } from '../../src/theme'
-
-type IconName = React.ComponentProps<typeof Ionicons>['name']
-
-function icon(active: IconName, inactive: IconName) {
-  return ({ color, size, focused }: { color: ColorValue; size: number; focused: boolean }) => (
-    <Ionicons name={focused ? active : inactive} color={color as string} size={size} />
-  )
-}
+import { lightPalette, usePalette } from '../../src/theme'
 
 const ROUTE_TO_SECTION: Record<string, NavSection> = {
   index: 'chats',
@@ -34,7 +25,11 @@ const ROUTE_TO_SECTION: Record<string, NavSection> = {
 export default function TabsLayout() {
   const p = usePalette()
   const { bottom } = useSafeAreaInsets()
-  const { width } = useWindowDimensions()
+  const { width, fontScale } = useWindowDimensions()
+  const light = p === lightPalette
+  const [selectedTab, setSelectedTab] = useState('index')
+  const activeTint = light ? '#315bc7' : p.primary
+  const inactiveLabel = light ? '#505050' : p.secondary
   const sidebar = Platform.OS === 'web' && width >= DESKTOP_RAIL_WIDTH
   const api = useApi()
   const bots = useLoad(async () => ({ at: Date.now(), ...(await api.bots(true)) }), { pollMs: 20_000 })
@@ -61,7 +56,12 @@ export default function TabsLayout() {
 
   return (
     <Tabs
-      screenListeners={({ route }) => ({ focus: () => rememberTab(route.name) })}
+      screenListeners={({ route }) => ({
+        focus: () => {
+          setSelectedTab(route.name)
+          rememberTab(route.name)
+        },
+      })}
       tabBar={
         sidebar
           ? ({ state }) => {
@@ -70,31 +70,39 @@ export default function TabsLayout() {
             }
           : undefined
       }
-      screenOptions={{
+      screenOptions={({ route }) => ({
         headerShown: false,
-        tabBarInactiveTintColor: p.secondary,
+        tabBarInactiveTintColor: light ? '#202020' : p.text,
+        tabBarLabelPosition: 'below-icon',
+        tabBarIconStyle: { width: 31, height: 26 },
+        tabBarLabelStyle: {
+          color: route.name === selectedTab ? activeTint : inactiveLabel,
+          fontWeight: route.name === selectedTab ? '700' : '500',
+          fontSize: 12,
+          lineHeight: 15,
+          marginTop: 2,
+          includeFontPadding: false,
+        },
         tabBarPosition: sidebar ? 'left' : 'bottom',
-        tabBarActiveTintColor: p.primary,
+        tabBarActiveTintColor: activeTint,
         sceneStyle: { backgroundColor: p.bg, overflow: 'hidden' },
         tabBarStyle: sidebar
           ? { width: 184 }
           : {
               backgroundColor: p.bg,
-              borderTopColor: p.border,
+              borderTopColor: light ? '#dedede' : p.border,
               borderTopWidth: StyleSheet.hairlineWidth,
-              // A browser draws the label in a taller line than a phone: at 58 its lower edge was cut off.
-              height: (Platform.OS === 'web' ? 64 : 58) + bottom,
-              paddingTop: 5,
-              paddingBottom: 5 + bottom,
+              height: 52 + (Platform.OS === 'android' ? Math.ceil(15 * Math.max(0, fontScale - 1)) : 0) + bottom,
+              paddingBottom: bottom,
               zIndex: 20,
               elevation: 8,
             },
-      }}
+      })}
     >
-      <Tabs.Screen name="index" options={{ title: t('tabs.chats'), tabBarIcon: icon('chatbubbles', 'chatbubbles-outline'), tabBarBadge: chatsBadge, tabBarBadgeStyle: badgeStyle }} />
-      <Tabs.Screen name="groups" options={{ title: t('tabs.groups'), tabBarIcon: icon('people', 'people-outline'), tabBarBadge: groupsBadge, tabBarBadgeStyle: badgeStyle }} />
-      <Tabs.Screen name="sessions" options={{ title: t('tabs.sessions'), tabBarIcon: icon('albums', 'albums-outline') }} />
-      <Tabs.Screen name="bots" options={{ title: t('tabs.contacts'), tabBarIcon: icon('person-circle', 'person-circle-outline'), tabBarBadge: contactsBadge, tabBarBadgeStyle: badgeStyle }} />
+      <Tabs.Screen name="index" options={{ title: t('tabs.chats'), tabBarIcon: tabIcon('chats'), tabBarBadge: chatsBadge, tabBarBadgeStyle: badgeStyle }} />
+      <Tabs.Screen name="groups" options={{ title: t('tabs.groups'), tabBarIcon: tabIcon('groups'), tabBarBadge: groupsBadge, tabBarBadgeStyle: badgeStyle }} />
+      <Tabs.Screen name="sessions" options={{ title: t('tabs.sessions'), tabBarIcon: tabIcon('sessions') }} />
+      <Tabs.Screen name="bots" options={{ title: t('tabs.contacts'), tabBarIcon: tabIcon('contacts'), tabBarBadge: contactsBadge, tabBarBadgeStyle: badgeStyle }} />
     </Tabs>
   )
 }

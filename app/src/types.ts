@@ -7,6 +7,7 @@ export type SourceType = 'instance' | 'inbox_bot' | 'coding_workspace'
 export type PushRule = 'always' | 'urgent_only' | 'never'
 
 export interface InboxBot {
+  logo?: string
   key: string
   type: BotType
   name: string
@@ -61,6 +62,7 @@ export interface ChatTranscript {
 
 /** One conversation with one of the person's own bots (GET /api/mobile/sessions). */
 export interface SessionItem {
+  logo?: string
   key: string
   id: string
   botName: string
@@ -113,6 +115,7 @@ export interface SendChatResult {
 }
 
 export interface GroupMember {
+  logo?: string
   id: string
   name: string
   avatarLetter: string
@@ -125,6 +128,8 @@ export interface GroupMember {
 }
 
 export interface GroupListItem {
+  logo?: string
+  topicIcon?: string | null
   readAt?: string | null
   id: string
   name: string
@@ -217,6 +222,8 @@ export interface GroupMessage {
 export interface GroupTranscript {
   conversationId?: string | null
   group: {
+    logo?: string
+    topicIcon?: string | null
     id: string
     name: string
     members: GroupMember[]

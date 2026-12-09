@@ -1,3 +1,4 @@
+import { LogoEditor } from '../../src/LogoEditor'
 import { rightClick } from '../../src/rightClick'
 import { useEffect, useRef, useState } from 'react'
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
@@ -17,9 +18,9 @@ import { errorMessage, useLoad, useNow } from '../../src/hooks'
 import { API_BASE_URL } from '../../src/config'
 import { openBot } from '../../src/navigation'
 import { parentOf, subBotsOf } from '../../src/subBots'
-import { TYPE_COLORS, TYPE_LABELS, usePalette } from '../../src/theme'
+import { TYPE_LABELS, usePalette } from '../../src/theme'
 import { toast } from '../../src/toast'
-import { Avatar, Banner, SmallButton, mutedUntilLabel } from '../../src/ui'
+import { BotAvatar, Banner, SmallButton, mutedUntilLabel } from '../../src/ui'
 import type { InboxBot, PushRule } from '../../src/types'
 import { t } from '../../src/i18n'
 import type { MessageKey } from '../../src/locales/en'
@@ -119,7 +120,8 @@ export default function BotPage() {
     <DesktopSubShell active="contacts" title={bot.name} backHref="/bots">
     <ScrollView style={{ flex: 1, backgroundColor: p.groupedBg }} contentContainerStyle={{ width: '100%', maxWidth: 760, alignSelf: 'center' }}>
       <View style={styles.head}>
-        <Avatar letter={bot.avatarLetter} color={bot.color || TYPE_COLORS[bot.type]} size={56} />
+        <BotAvatar logo={bot.logo} name={bot.name} framework={bot.type} accent={bot.color} size={56} />
+        <LogoEditor chatKey={bot.key} logo={bot.logo} onSaved={logo => patch({ logo })} />
         <Pressable
           onPress={canRename ? () => setRenaming(bot.name) : undefined}
           disabled={!canRename}
@@ -163,7 +165,7 @@ export default function BotPage() {
                 accessibilityLabel={t('bot.chatWith', { name: sb.name })}
                 style={({ pressed }) => [styles.row, i > 0 && { borderTopColor: p.border, borderTopWidth: StyleSheet.hairlineWidth }, pressed && { backgroundColor: p.chip }]}
               >
-                <Avatar letter={sb.avatarLetter} color={sb.color || TYPE_COLORS[sb.type]} size={30} />
+                <BotAvatar logo={sb.logo} name={sb.name} framework={sb.type} accent={sb.color} size={30} />
                 <Text style={{ color: p.text, fontSize: 16, flex: 1, marginLeft: 12 }} numberOfLines={1}>
                   {sb.name}
                 </Text>
