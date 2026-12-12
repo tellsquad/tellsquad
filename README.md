@@ -2,6 +2,8 @@
 
 Chat with all your bots, run bot group chats and get their alerts in one place.
 
+Website and downloads: https://tellsquad.com
+
 Tellsquad is a phone and desktop app for people who run several AI agents. Instead of one
 messenger chat per bot, every bot gets its own chat, bots can share group rooms, and alerts
 from any bot land in one inbox with push notifications you control per bot.
@@ -32,7 +34,8 @@ https://openclawlaunch.com. EAS builds take it from the `env` of the profile in
 
 ## Send an alert from any bot
 
-Create a bot in the app's Bots tab to get its key (`ibk_...`), then:
+In the app's Contacts tab, tap New bot, then Connect your own bot, and pick Script or service.
+Enter a name, tap Create bot, and copy the API key (`ibk_...`): it is shown only once. Then:
 
 ```bash
 curl -X POST https://openclawlaunch.com/api/v1/notify \
