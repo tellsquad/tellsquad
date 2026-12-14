@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native'
 import { router } from 'expo-router'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useApi } from './auth'
 import { botRowStatus, groupRowStatus, isMuted, pinnedFirst } from './chatList'
 import { useChatSeen } from './chatSeen'
+import { onAlertsReadConfirmed, useAlertReads, withAlertReads } from './alertReads'
 import { shortTime } from './format'
 import { PersonAvatar, useFriends } from './friendsUi'
 import { unreadGroups, useGroupSeen } from './groupSeen'
@@ -110,6 +111,11 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
   const now = useNow()
   const [q, setQ] = useState('')
   const botsLoad = useLoad(() => api.bots(), { cacheKey: 'bots', pollMs: 12_000 })
+  // The chat open beside this list reads its alerts: its count goes at once, and the list asks again once the server has them.
+  const alertReads = useAlertReads()
+  const refreshBots = useRef(botsLoad.refresh)
+  refreshBots.current = botsLoad.refresh
+  useEffect(() => onAlertsReadConfirmed((landed) => void refreshBots.current().then((ok) => ok && landed())), [])
   const savedLoad = useLoad(() => api.fileBots(), { cacheKey: 'file-bots' })
   const friendsLoad = useFriends(12_000)
   const groupsLoad = useLoad(() => api.groups(), { cacheKey: 'groups', pollMs: 12_000 })
@@ -122,7 +128,7 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
   const stale = shown.data !== null && (shown.stale || shown.error !== null)
 
   const pins = useMemo(() => botsLoad.data?.pins ?? [], [botsLoad.data])
-  const bots = useMemo(() => pinnedFirst(botsLoad.data?.bots ?? [], pins), [botsLoad.data, pins])
+  const bots = useMemo(() => pinnedFirst(withAlertReads(botsLoad.data?.bots ?? [], alertReads), pins), [botsLoad.data, pins, alertReads])
   const savedBots = useMemo(() => savedLoad.data?.fileBots ?? [], [savedLoad.data])
   const friends = useMemo(() => (friendsLoad.data?.friends ?? []).filter((f) => !f.former), [friendsLoad.data])
   const groups = useMemo(() => groupsLoad.data?.groups ?? [], [groupsLoad.data])
@@ -186,7 +192,7 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
                   ]}
                 >
                   <StatusMark tile status={botRowStatus(bot, chatSeen[bot.key])} size={38}>
-                    <BotAvatar logo={bot.logo} name={bot.name} framework={bot.type} accent={bot.color} size={38} />
+                    <BotAvatar logo={bot.logo} icon={bot.icon} seed={bot.key} name={bot.name} framework={bot.type} accent={bot.color} size={38} />
                   </StatusMark>
                   <View style={styles.miniBody}>
                     <View style={styles.miniTop}>
@@ -283,7 +289,7 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
                 ]}
               >
                 <StatusMark tile status={groupRowStatus(g, unread)} size={38}>
-                  <GroupAvatar logo={g.logo} topicIcon={g.topicIcon} name={g.name} count={g.members.length} size={38} />
+                  <GroupAvatar logo={g.logo} icon={g.icon} seed={g.id} topicIcon={g.topicIcon} name={g.name} count={g.members.length} size={38} />
                 </StatusMark>
                 <View style={styles.miniBody}>
                   <View style={styles.miniTop}>

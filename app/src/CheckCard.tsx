@@ -4,6 +4,7 @@ import { t } from './i18n'
 import { usePalette } from './theme'
 import type { GroupCheck } from './types'
 import { dueText, isLate, isTask } from './tasks'
+import { TodoFileChips } from './TodoFiles'
 
 /** The card's title: who it is for ("you both" when the group is two people). */
 export function checkTitle(c: Pick<GroupCheck, 'kind' | 'people' | 'assignee'>): string {
@@ -56,6 +57,7 @@ export function CheckCard({ check, onToggle, inset = 0, share }: { check: GroupC
       <Text style={{ color: p.text, fontSize: 15, fontWeight: '600', marginTop: 4, textDecorationLine: check.done && check.kind === 'todo' ? 'line-through' : 'none' }}>
         {check.text}
       </Text>
+      {check.files?.length ? <TodoFileChips files={check.files} /> : null}
       {check.dueAt ? (
         <Text style={{ color: isLate(check) ? p.danger : p.secondary, fontSize: 12.5, marginTop: 3 }}>
           ⏰ {dueText(check.dueAt)} · {t('task.givenBy', { name: check.by })}

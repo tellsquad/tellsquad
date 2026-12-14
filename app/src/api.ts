@@ -126,6 +126,7 @@ export function codingAttachmentText(caption: string, name: string): string {
 }
 
 export type Api = ReturnType<typeof createApi>
+export type ApiSession = { current: () => boolean }
 
 export function createApi(opts: ApiOptions) {
   const doFetch = opts.fetchImpl ?? fetch
@@ -321,7 +322,22 @@ export function createApi(opts: ApiOptions) {
   const setGroupRead = (id: string, at: string, allowEarlier = false) =>
     request<{ ok: true }>('PUT', `/api/mobile/groups/${enc(id)}/read`, { at, allowEarlier })
 
+  /**
+   * Stops an upload whose file was read under another sign-in: call with the token taken before
+   * the read, right before the POST, so a file is never sent under the account that signed in meanwhile.
+   */
+  function assertSignedInAs(token: string | null) {
+    if (!token || opts.getToken() !== token) throw new ApiError(401, 'unauthorized', t(FRIENDLY.unauthorized))
+  }
+
+  /** The sign-in as it is now: `current()` turns false after a sign-out or a switch to another account. */
+  function session(): ApiSession {
+    const token = opts.getToken()
+    return { current: () => token !== null && opts.getToken() === token }
+  }
+
   return {
+    session,
     /** POST /api/mobile/token — trade the one-time code + PKCE verifier for a bix_ token. */
     exchangeCode: (code: string, codeVerifier: string) =>
       request<{ token: string; handoff_session?: string }>('POST', '/api/mobile/token', { code, code_verifier: codeVerifier }, false),
@@ -415,8 +431,10 @@ export function createApi(opts: ApiOptions) {
         delete file.codingUpload
         return { ...result, codingAttachmentPath: saved.path }
       }
+      const asOf = opts.getToken()
       const form = new FormData()
       const read = await appendFile(form, file)
+      assertSignedInAs(asOf)
       if (caption) form.append('message', caption)
       if (session) form.append('session', session)
       // Files shared together: all but the last are held (shown now), and the last
@@ -440,9 +458,12 @@ export function createApi(opts: ApiOptions) {
     deleteFileBot: (id: string) => request<{ deleted: true }>('DELETE', `/api/mobile/file-bots/${enc(id)}`),
     fileBotFiles: (id: string) => request<{ files: FileBotFile[] }>('GET', `/api/mobile/file-bots/${enc(id)}/files`),
     /** POST /api/mobile/file-bots/<id>/files — one file (100 MB max) into the file bot. */
-    uploadFileBotFile: async (id: string, file: PickedFile, source?: string) => {
+    /** `asOf`: the sign-in of the whole batch this file is part of (by default, the one now). */
+    uploadFileBotFile: async (id: string, file: PickedFile, source?: string, asOf: ApiSession = session()) => {
+      if (!asOf.current()) throw new ApiError(401, 'unauthorized', t(FRIENDLY.unauthorized))
       const form = new FormData()
       const read = await appendFile(form, file)
+      if (!asOf.current()) throw new ApiError(401, 'unauthorized', t(FRIENDLY.unauthorized))
       if (source) form.append('source', source)
       return request<FileBotFile>('POST', `/api/mobile/file-bots/${enc(id)}/files`, form, true, uploadTimeoutMs(file.size ?? read))
     },
@@ -467,9 +488,11 @@ export function createApi(opts: ApiOptions) {
 
     /** POST /api/mobile/chats/<key>/transcribe — speech to text, for the user to read and send. */
     transcribe: async (key: string, uri: string) => {
+      const asOf = opts.getToken()
       const form = new FormData()
       // The transcription service reads the format from the file name.
       await appendFile(form, { uri, name: 'voice.mp4', type: 'audio/mp4' })
+      assertSignedInAs(asOf)
       return request<{ text: string }>('POST', `/api/mobile/chats/${enc(key)}/transcribe`, form, true, 60_000)
     },
 
@@ -504,12 +527,14 @@ export function createApi(opts: ApiOptions) {
     /** POST /api/mobile/groups/<id>/attachments — a photo or file for the group, with an optional message. */
     /** Up to 10 files in one group message: the bots get them all in one turn. */
     sendGroupFiles: async (id: string, files: PickedFile[], caption: string, sendId?: string) => {
+      const asOf = opts.getToken()
       const form = new FormData()
       const sizes: (number | null)[] = []
       for (const file of files) {
         const read = await appendFile(form, file)
         sizes.push(file.size ?? read)
       }
+      assertSignedInAs(asOf)
       if (caption) form.append('message', caption)
       const size = sizes.some((n) => n === null) ? null : sizes.reduce<number>((n, f) => n + (f ?? 0), 0)
       return request<{ turnId?: string; replayed?: boolean }>('POST', `/api/mobile/groups/${enc(id)}/attachments`, form, true, uploadTimeoutMs(size), sendId ? { 'X-Send-Id': sendId } : undefined)
@@ -540,6 +565,39 @@ export function createApi(opts: ApiOptions) {
     setGroupCheck: (id: string, checkId: string, done: boolean) =>
       request<{ ok: true }>('POST', `/api/mobile/groups/${enc(id)}/checks/${enc(checkId)}`, { done }),
     removeGroupCheck: (id: string, checkId: string) => request<{ ok: true }>('DELETE', `/api/mobile/groups/${enc(id)}/checks/${enc(checkId)}`),
+    /**
+     * POST /api/mobile/groups/<id>/checks/<checkId>/files, one request per file (each stays under
+     * the 100 MB cap). Every file goes as the account of `asOf` (taken when the files were picked;
+     * by default now): a sign-out or a switch to another account stops the batch with a 401, so no
+     * file is sent, and no failure is reported, under another identity. A file that fails for any
+     * other reason goes to `onFail` and the rest carry on.
+     */
+    addTodoFiles: async (
+      id: string,
+      checkId: string,
+      files: readonly PickedFile[],
+      onFail: (file: PickedFile, error: unknown) => void,
+      asOf: ApiSession = session(),
+    ) => {
+      const signedOut = () => new ApiError(401, 'unauthorized', t(FRIENDLY.unauthorized))
+      for (const file of files) {
+        if (!asOf.current()) throw signedOut()
+        try {
+          const form = new FormData()
+          const read = await appendFile(form, file)
+          if (!asOf.current()) throw signedOut()
+          await request<{ ids: string[] }>('POST', `/api/mobile/groups/${enc(id)}/checks/${enc(checkId)}/files`, form, true, uploadTimeoutMs(file.size ?? read))
+        } catch (e) {
+          if ((e instanceof ApiError && e.status === 401) || !asOf.current()) throw signedOut()
+          onFail(file, e)
+        }
+      }
+    },
+    removeTodoFile: (id: string, checkId: string, fileId: string) =>
+      request<{ ok: true }>('DELETE', `/api/mobile/groups/${enc(id)}/checks/${enc(checkId)}/files/${enc(fileId)}`),
+    /** `from`: the text the edit started from; 409 conflict when someone changed it since. */
+    editGroupCheck: (id: string, checkId: string, text: string, from: string) =>
+      request<{ ok: true }>('PATCH', `/api/mobile/groups/${enc(id)}/checks/${enc(checkId)}`, { text, from }),
     stopGroup: (id: string) => request<{ stopped: boolean }>('POST', `/api/mobile/groups/${enc(id)}/stop`),
     createGroup: (name: string, members: { key: string; displayName: string }[]) =>
       request<{ group: { id: string; name: string } }>('POST', '/api/mobile/groups', { name, members }),

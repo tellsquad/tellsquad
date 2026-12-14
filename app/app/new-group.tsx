@@ -149,7 +149,7 @@ export default function NewGroup() {
               accessibilityState={{ checked: i >= 0 }}
               style={({ pressed }) => [styles.row, { backgroundColor: pressed ? p.chip : p.card, borderBottomColor: p.border }]}
             >
-              <BotAvatar logo={item.logo} name={item.name} framework={item.type} accent={item.color} size={34} />
+              <BotAvatar logo={item.logo} icon={item.icon} seed={item.key} name={item.name} framework={item.type} accent={item.color} size={34} />
               <View style={{ flex: 1, marginLeft: 12 }}>
                 <Text style={{ color: p.text, fontSize: 16 }} numberOfLines={1}>
                   {item.name}

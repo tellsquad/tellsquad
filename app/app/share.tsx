@@ -141,11 +141,11 @@ export default function ShareScreen() {
               style={({ pressed }) => [styles.row, { backgroundColor: pressed ? p.chip : p.card, borderBottomColor: p.border }]}
             >
               {item.kind === 'group' ? (
-                <GroupAvatar logo={item.group.logo} topicIcon={item.group.topicIcon} name={item.group.name} count={item.group.members.length} size={34} />
+                <GroupAvatar logo={item.group.logo} icon={item.group.icon} seed={item.group.id} topicIcon={item.group.topicIcon} name={item.group.name} count={item.group.members.length} size={34} />
               ) : item.kind === 'saved' ? (
                 <SavedAvatar size={34} />
               ) : (
-                <BotAvatar logo={item.bot.logo} name={item.bot.name} framework={item.bot.type} accent={item.bot.color} size={34} />
+                <BotAvatar logo={item.bot.logo} icon={item.bot.icon} seed={item.bot.key} name={item.bot.name} framework={item.bot.type} accent={item.bot.color} size={34} />
               )}
               <View style={{ flex: 1, marginLeft: 12 }}>
                 <Text style={{ color: p.text, fontSize: 16 }} numberOfLines={1}>

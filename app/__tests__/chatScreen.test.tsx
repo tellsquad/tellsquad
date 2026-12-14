@@ -56,6 +56,8 @@ const metrics = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top:
 
 function makeApi(overrides: Record<string, jest.Mock> = {}) {
   const base: Record<string, jest.Mock> = {
+    // Every send here is made and answered under the same sign-in.
+    session: jest.fn(() => ({ current: () => true })),
     chatMessages: jest.fn(async () => ({ messages: [], busy: false, botStatus: 'running', session: { id: 's1', title: 'Chat', current: true } })),
     bots: jest.fn(async () => ({ bots: [] })),
     sendChat: jest.fn(async () => ({ userMessageId: 'u1', replyMessageId: null })),
@@ -133,7 +135,7 @@ it.each([
   const title = 'Example shop hourly visitors'
   const message = {
     id: 'report-1', role: 'assistant', createdAt: '2026-01-15T13:02:00Z',
-    content: [title, '2026-01-15 12:00–13:00 UTC · 1 visitor', '1 new · 0 returning'].join('\n'),
+    content: [title, '2026-01-15 12:00–13:00 UTC · 1 visitor', '1 new · 0 returning · 1 signed up'].join('\n'),
     alert: { title, actions: [] }, attachmentName: 'report.html', attachmentUrl: '/reports/example.html',
   }
   try {
@@ -141,6 +143,8 @@ it.each([
     await jest.mocked(useLocalSearchParams).withImplementation(() => route, async () => {
       await render(<SafeAreaProvider initialMetrics={metrics}><ChatScreen /></SafeAreaProvider>)
       expect(await screen.findByText('Open report')).toBeTruthy()
+      expect(screen.getByText('1 signed up')).toBeTruthy()
+      expect(screen.getByText('1 new · 0 returning')).toBeTruthy()
       expect(mockApi.markAlertsRead).toHaveBeenCalledWith(['report-1'], 'visitors')
       expect(screen.getByText('Alerts only')).toBeTruthy()
       expect(screen.container.queryAll(node => node.props.source?.uri === uri)).not.toHaveLength(0)

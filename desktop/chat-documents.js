@@ -46,7 +46,7 @@ function documentOpener(root, openPath, fetchFile, validSession, accountFor) {
           const url = new URL(source)
           // Only stream the site's document endpoints. Outside hosts never see the sign-in.
           if (url.origin !== API_ORIGIN || url.username || url.password ||
-              !(/^\/d\/[A-Za-z0-9_-]+$/.test(url.pathname) || /^\/api\/(?:.*\/(?:attachments|files)\/[^/]+|mobile\/alert-files\/[^/]+)$/.test(url.pathname))) {
+              !(/^\/d\/[A-Za-z0-9_-]+$/.test(url.pathname) || /^\/api\/(?:.*\/(?:attachments|files)\/[^/]+|mobile\/alert-files\/[^/]+|mobile\/groups\/[0-9a-f-]+\/todo-files\/[^/]+)$/.test(url.pathname))) {
             return 'unsupported'
           }
           const response = await fetchFile(url.href, {

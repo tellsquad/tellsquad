@@ -208,7 +208,7 @@ export default function Bots() {
                     ]}
                   >
                     {b.subBot ? <View style={[styles.subConnector, { backgroundColor: p.border }]} /> : null}
-                    <BotAvatar logo={b.logo} name={b.name} framework={b.type} accent={b.color} size={b.subBot ? 30 : 36} />
+                    <BotAvatar logo={b.logo} icon={b.icon} seed={b.key} name={b.name} framework={b.type} accent={b.color} size={b.subBot ? 30 : 36} />
                     <View style={{ flex: 1, marginLeft: 12 }}>
                       <Text style={{ color: p.text, fontSize: 16, fontWeight: '600' }} numberOfLines={1}>
                         {b.name}

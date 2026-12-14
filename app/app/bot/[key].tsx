@@ -120,7 +120,7 @@ export default function BotPage() {
     <DesktopSubShell active="contacts" title={bot.name} backHref="/bots">
     <ScrollView style={{ flex: 1, backgroundColor: p.groupedBg }} contentContainerStyle={{ width: '100%', maxWidth: 760, alignSelf: 'center' }}>
       <View style={styles.head}>
-        <BotAvatar logo={bot.logo} name={bot.name} framework={bot.type} accent={bot.color} size={56} />
+        <BotAvatar logo={bot.logo} icon={bot.icon} seed={bot.key} name={bot.name} framework={bot.type} accent={bot.color} size={56} />
         <LogoEditor chatKey={bot.key} logo={bot.logo} onSaved={logo => patch({ logo })} />
         <Pressable
           onPress={canRename ? () => setRenaming(bot.name) : undefined}
@@ -165,7 +165,7 @@ export default function BotPage() {
                 accessibilityLabel={t('bot.chatWith', { name: sb.name })}
                 style={({ pressed }) => [styles.row, i > 0 && { borderTopColor: p.border, borderTopWidth: StyleSheet.hairlineWidth }, pressed && { backgroundColor: p.chip }]}
               >
-                <BotAvatar logo={sb.logo} name={sb.name} framework={sb.type} accent={sb.color} size={30} />
+                <BotAvatar logo={sb.logo} icon={sb.icon} seed={sb.key} name={sb.name} framework={sb.type} accent={sb.color} size={30} />
                 <Text style={{ color: p.text, fontSize: 16, flex: 1, marginLeft: 12 }} numberOfLines={1}>
                   {sb.name}
                 </Text>

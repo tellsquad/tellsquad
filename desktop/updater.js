@@ -6,6 +6,11 @@
 const { app, net } = require('electron')
 const crypto = require('crypto')
 const fs = require('fs')
+// Electron's fs treats every *.asar as a folder, so fs.rmSync on a staged app throws ENOTDIR at
+// Contents/Resources/app.asar after deleting everything else. That left a 7.3 MB remnant which
+// made start() throw on every launch, so the app never checked for updates again (0.7.39 stuck,
+// 2026-12-09). original-fs is the plain Node fs, which sees app.asar as the file it is.
+const ofs = require('original-fs')
 const path = require('path')
 const { Readable } = require('stream')
 const { pipeline } = require('stream/promises')
@@ -81,6 +86,11 @@ const plistValue = (plist, key) => run('/usr/bin/plutil', ['-extract', key, 'raw
  * the bytes already on disk (`Range`, guarded by `If-Range` on the checksum: a newer
  * release in between sends the whole new file instead).
  */
+/** Deletes a staging folder, staged app.asar included (see ofs above). */
+function removeStaging(dir) {
+  ofs.rmSync(dir, { recursive: true, force: true })
+}
+
 async function download(url, zip, sha256) {
   let have = 0
   for (let attempt = 0; attempt < 8; attempt++) {
@@ -158,7 +168,7 @@ async function fetchUpdate() {
     // The move: never over a Tellsquad already installed beside this app (it updates itself).
     if (target !== OWN && fs.existsSync(path.join(path.dirname(currentBundle()), target.app))) return { status: 'none' }
 
-    fs.rmSync(dir, { recursive: true, force: true })
+    removeStaging(dir)
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
     const zip = path.join(dir, 'update.zip')
     await download(`${ORIGIN}${url}`, zip, sha256)
@@ -167,7 +177,7 @@ async function fetchUpdate() {
     // ditto keeps the bundle's links and signature intact, which a plain unzip does not.
     const unpacked = path.join(dir, 'new')
     await run('/usr/bin/ditto', ['-x', '-k', zip, unpacked])
-    fs.rmSync(zip, { force: true })
+    ofs.rmSync(zip, { force: true })
     const staged = path.join(unpacked, target.app)
     const plist = path.join(staged, 'Contents', 'Info.plist')
     if ((await plistValue(plist, 'CFBundleIdentifier')) !== target.bundleId) throw new Error('bundle id')
@@ -178,7 +188,7 @@ async function fetchUpdate() {
     for (const fn of listeners) fn(version)
     return { status: 'ready', version }
   } catch {
-    fs.rmSync(dir, { recursive: true, force: true })
+    try { removeStaging(dir) } catch { /* the next check clears it */ }
     return { status: 'error' }
   }
 }
@@ -240,7 +250,10 @@ function restartToUpdate() {
 function start(onReady) {
   listeners.add(onReady)
   // A copy left over from an update that was never applied, or applied by another launch.
-  if (!ready) fs.rmSync(stagingDir(), { recursive: true, force: true })
+  // A cleanup that fails must never stop the update checks below.
+  if (!ready) {
+    try { removeStaging(stagingDir()) } catch (e) { console.warn('[updater] could not clear the old update:', e && e.code) }
+  }
   setTimeout(() => void check(), FIRST_CHECK_MS)
   setInterval(() => void check(), CHECK_EVERY_MS).unref()
   // Not restarted when asked: the update goes in when the app is quit.

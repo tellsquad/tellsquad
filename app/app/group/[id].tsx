@@ -510,6 +510,8 @@ export default function GroupScreen() {
     if (noted) journalStart<QueuedSend>(`gfiles:${id}`, sendId, { ...(queued ?? queuedItem(`local-q-${now}`, caption, files)), sendId, failed: undefined, doubt: undefined, conv: data?.conversationId ?? undefined })
     let took = false
     let keptNote = false
+    // The account these files go as (the call below takes the same sign-in, with nothing awaited between).
+    const asOf = api.session()
     try {
       const r = await api.sendGroupFiles(id, files, caption, sendId)
       took = true
@@ -527,6 +529,8 @@ export default function GroupScreen() {
       setError(null)
       await load()
     } catch (e) {
+      // Another account signed in meanwhile: nothing of this send is kept for a retry or put back.
+      if (!asOf.current()) return
       if (queued) {
         // Not saved (or handed to a reopened screen): the upload's note stays until it is.
         if (!requeue({ ...queued, sendId }, e)) keptNote = true
@@ -535,6 +539,7 @@ export default function GroupScreen() {
       // No answer: the server says whether it took the upload (by its send id) before anything is put back.
       if (e instanceof ApiError && e.status === 0) {
         const st = await api.sendStatuses({ group: id }, [sendId]).then((x) => x[sendId]).catch(() => undefined)
+        if (!asOf.current()) return
         if (st === 'sent') {
           took = true
           for (const l of lines) markLanded(flightKey, l.id)
@@ -1069,6 +1074,8 @@ export default function GroupScreen() {
       ...members.map((m) => ({
         name: m.name,
         logo: m.logo,
+        icon: m.icon,
+        key: m.key,
         botType: m.key.split(':')[0],
         letter: m.avatarLetter,
         color: m.color,
@@ -1164,7 +1171,7 @@ export default function GroupScreen() {
                 hitSlop={{ top: 6, bottom: 4 }}
               >
                 {item.speakerKind === 'bot'
-                  ? <BotAvatar logo={m?.logo} name={m?.name ?? item.speakerName} framework={m?.key.split(':')[0]} accent={m?.color} size={20} />
+                  ? <BotAvatar logo={m?.logo} icon={m?.icon} seed={m?.key} name={m?.name ?? item.speakerName} framework={m?.key.split(':')[0]} accent={m?.color} size={20} />
                   : <Avatar letter={item.speakerName.slice(0, 1).toUpperCase()} color="#64748b" size={20} />}
                 <Text style={{ color: textColor(m?.color ?? p.secondary), fontSize: 13, marginLeft: 6, fontWeight: '700' }} numberOfLines={1}>
                   {item.speakerName}
@@ -1235,7 +1242,7 @@ export default function GroupScreen() {
       <ChatHeader
         hideBack={desktopSplit}
         avatar={
-          friend ? <PersonAvatar userId={friend.userId} name={friend.name} size={34} /> : unknownKind ? null : <GroupAvatar logo={data?.group.logo} topicIcon={data?.group.topicIcon} name={data?.group.name ?? t('group.fallbackName')} count={members.length} size={34} />
+          friend ? <PersonAvatar userId={friend.userId} name={friend.name} size={34} /> : unknownKind ? null : <GroupAvatar logo={data?.group.logo} icon={data?.group.icon} seed={data?.group.id} topicIcon={data?.group.topicIcon} name={data?.group.name ?? t('group.fallbackName')} count={members.length} size={34} />
         }
         title={friend ? friend.name : unknownKind ? '' : (data?.group.name ?? t('group.fallbackName'))}
         // The bots' names, unless the group's name already says them (all, or one of them).
@@ -1362,7 +1369,7 @@ export default function GroupScreen() {
           />
         ) : data && reversed.length === 0 && !running ? (
           <ChatIntro
-            avatar={<GroupAvatar logo={data.group.logo} topicIcon={data.group.topicIcon} name={data.group.name} count={members.length} size={64} />}
+            avatar={<GroupAvatar logo={data.group.logo} icon={data.group.icon} seed={data.group.id} topicIcon={data.group.topicIcon} name={data.group.name} count={members.length} size={64} />}
             title={data.group.name}
             subtitle={tn('groups.botCount', members.length)}
             hint={
@@ -1402,7 +1409,7 @@ export default function GroupScreen() {
               {members.map((mb) => (
                 <StarterChip
                   key={mb.id}
-                  left={<BotAvatar logo={mb.logo} name={mb.name} framework={mb.key.split(':')[0]} accent={mb.color} size={30} />}
+                  left={<BotAvatar logo={mb.logo} icon={mb.icon} seed={mb.key} name={mb.name} framework={mb.key.split(':')[0]} accent={mb.color} size={30} />}
                   label={mb.job ? t('group.memberWithJob', { name: mb.name, job: mb.job }) : mb.name}
                   // The same tag its replies carry in the chat, so the list says which bot answers first.
                   after={mb.role === 'front_door' && members.length > 1 ? <LeadTag /> : undefined}

@@ -46,18 +46,42 @@ export function useLoad<T>(fn: () => Promise<T>, opts: { cacheKey?: string; poll
   const failure = useRef({ status: 0, count: 0 })
   const [failSeq, setFailSeq] = useState(0)
   const [stale, setStale] = useState(false)
-  const run = useCallback(async (asRefresh: boolean, quiet = false) => {
-    if (quiet && pending.current > 0) return
+  // Refreshes waiting for a load asked for after them (`after`: the newest load id when asked).
+  // Any such load whose answer is shown settles them, also a focus load that overtook their own;
+  // one already on its way when they were asked may have started too early, so it does not.
+  const waiters = useRef<{ after: number; resolve: (landed: boolean) => void }[]>([])
+  const refreshAfter = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      for (const w of waiters.current.splice(0)) w.resolve(false)
+    }
+  }, [])
+  const settle = (id: number, landed: boolean) => {
+    if (!waiters.current.length) return
+    waiters.current = waiters.current.filter((w) => {
+      if (id <= w.after) return true
+      w.resolve(landed)
+      return false
+    })
+  }
+  // True: this load's answer is now on screen.
+  const run = useCallback(async (asRefresh: boolean, quiet = false): Promise<boolean> => {
+    if (quiet && pending.current > 0) return false
     const id = ++latest.current
     pending.current++
     if (asRefresh) setRefreshing(true)
     try {
       const value = await fnRef.current()
-      if (id !== latest.current) return
+      if (id !== latest.current) return false
       failure.current = { status: 0, count: 0 }
       setStale(false)
       setData(value)
       setError(null)
+      settle(id, true)
+      return true
     } catch (e) {
       if (id === latest.current) failure.current = { status: e instanceof ApiError ? e.status : 0, count: failure.current.count + 1 }
       // A load the person asked for failed anew: the retry timer below starts over (it may have
@@ -67,11 +91,26 @@ export function useLoad<T>(fn: () => Promise<T>, opts: { cacheKey?: string; poll
       if (id === latest.current && quiet && failure.current.count >= 2) setStale(true)
       // A 401 already sent the app to sign-in; nothing to show here.
       if (id === latest.current && !quiet && !(e instanceof ApiError && e.status === 401)) setError(errorMessage(e))
+      if (id === latest.current) settle(id, false)
+      return false
     } finally {
       pending.current--
       if (asRefresh) setRefreshing(false)
+      if (refreshAfter.current && pending.current === 0) {
+        refreshAfter.current = false
+        if (mountedRef.current) void run(false, true)
+      }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+  const refresh = useCallback((): Promise<boolean> => {
+    if (!mountedRef.current) return Promise.resolve(false)
+    return new Promise<boolean>((resolve) => {
+      waiters.current.push({ after: latest.current, resolve })
+      if (pending.current > 0) refreshAfter.current = true
+      else void run(false, true)
+    })
+  }, [run])
 
   useFocusEffect(
     useCallback(() => {
@@ -124,7 +163,9 @@ export function useLoad<T>(fn: () => Promise<T>, opts: { cacheKey?: string; poll
   )
 
   // `stale`: data is shown, but the last refreshes failed (no connection); the screen says so.
-  return { data, setData, error, stale: stale && data !== null && error === null, refreshing, reload: () => run(true), refetch: () => run(false) }
+  // `refresh`: ask again quietly (no spinner, no error shown), after a load already on its way:
+  // for when something is known to have just changed on the server. True once its answer is shown.
+  return { data, setData, error, stale: stale && data !== null && error === null, refreshing, reload: async () => { await run(true) }, refetch: async () => { await run(false) }, refresh }
 }
 
 /**

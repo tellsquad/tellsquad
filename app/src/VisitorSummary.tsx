@@ -16,6 +16,10 @@ export function VisitorSummary({ report }: { report: NonNullable<ReturnType<type
         </Text>
         <Text style={[styles.breakdown, { color: p.secondary }]} maxFontSizeMultiplier={MESSAGE_FONT_CAP}>{report.breakdown}</Text>
       </View>
+      {report.signedUp ? <View style={[styles.signedUp, { backgroundColor: p.statusOkBg }]}>
+        <View style={[styles.dot, { backgroundColor: p.statusOkText }]} />
+        <Text style={[styles.signedUpText, { color: p.statusOkText }]} maxFontSizeMultiplier={MESSAGE_FONT_CAP}>{report.signedUp}</Text>
+      </View> : null}
       {report.sources ? <Text style={[styles.sources, { color: p.text }]} maxFontSizeMultiplier={MESSAGE_FONT_CAP}>
         <Text style={{ color: p.secondary }}>{report.sourcesLabel}{' · '}</Text>{report.sources}
       </Text> : null}
@@ -32,4 +36,7 @@ const styles = StyleSheet.create({
   total: { fontSize: 29, fontWeight: '700', fontVariant: ['tabular-nums'] },
   breakdown: { fontSize: 13, lineHeight: 19 },
   sources: { fontSize: 13, lineHeight: 19 },
+  signedUp: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 6, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 3 },
+  dot: { width: 7, height: 7, borderRadius: 4 },
+  signedUpText: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
 })

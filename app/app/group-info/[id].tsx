@@ -227,7 +227,7 @@ export default function GroupInfo() {
       <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 8, width: '100%', maxWidth: 760, alignSelf: 'center', paddingBottom: 36 }} keyboardShouldPersistTaps="handled">
         {error ? <Banner text={error} /> : null}
         <View style={styles.hero}>
-          <GroupAvatar logo={group.logo} topicIcon={group.topicIcon} name={group.name} count={group.members.length} size={46} />
+          <GroupAvatar logo={group.logo} icon={group.icon} seed={group.id} topicIcon={group.topicIcon} name={group.name} count={group.members.length} size={46} />
           {owner && <LogoEditor chatKey={`group:${id}`} logo={group.logo} onSaved={logo =>
             setData(d => d && ({ ...d, groups: d.groups.map(g => g.id === id ? { ...g, logo } : g) }))} />}
           <Text style={[styles.heroName, { color: p.text }]} numberOfLines={2}>{group.name}</Text>
@@ -394,7 +394,7 @@ export default function GroupInfo() {
                   accessibilityHint={t('groupInfo.roleHint')}
                   style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.chip }]}
                 >
-                  <BotAvatar logo={m.logo} name={m.name} framework={m.key.split(':')[0]} accent={m.color} size={30} />
+                  <BotAvatar logo={m.logo} icon={m.icon} seed={m.key} name={m.name} framework={m.key.split(':')[0]} accent={m.color} size={30} />
                   <View style={{ marginLeft: 10, flex: 1 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                       <Text style={{ color: p.text, fontSize: 15, fontWeight: '600', flexShrink: 1 }} numberOfLines={1}>

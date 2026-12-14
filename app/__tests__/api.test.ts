@@ -499,3 +499,95 @@ describe('send ids', () => {
     for (const id of ids) expect(id).toMatch(/^[A-Za-z0-9_-]{8,64}$/)
   })
 })
+
+describe('to-do files', () => {
+  const file = (name: string) => ({ uri: `file:///${name}`, name, type: 'text/plain', size: 3 })
+  it('sends each file as the account that started the batch and stops when it changes', async () => {
+    let current: string | null = 'bix_a'
+    const sent: string[] = []
+    const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+      sent.push(String((init.headers as Record<string, string>).Authorization))
+      current = 'bix_b' // another account signs in while the first file is uploading
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ids: ['f'] }) } as unknown as Response
+    }) as unknown as typeof fetch
+    const api = createApi({ baseUrl: 'https://example.test', getToken: () => current, onUnauthorized: jest.fn(), fetchImpl })
+    const onFail = jest.fn()
+    await expect(api.addTodoFiles('g1', 'c1', [file('a.txt'), file('b.txt')], onFail)).rejects.toMatchObject({ status: 401 })
+    expect(sent).toEqual(['Bearer bix_a'])
+    expect(onFail).not.toHaveBeenCalled()
+  })
+  it('reports a failed file and carries on with the rest', async () => {
+    const { api, calls } = setup([jsonResponse(500, { error: 'boom' }), jsonResponse(200, { ids: ['f2'] })])
+    const onFail = jest.fn()
+    await api.addTodoFiles('g1', 'c1', [file('a.txt'), file('b.txt')], onFail)
+    expect(calls).toHaveLength(2)
+    expect(onFail).toHaveBeenCalledTimes(1)
+    expect(onFail.mock.calls[0][0]).toMatchObject({ name: 'a.txt' })
+  })
+  it('sends nothing when another account signed in after the files were picked', async () => {
+    let current: string | null = 'bix_a'
+    const fetchImpl = jest.fn() as unknown as typeof fetch
+    const api = createApi({ baseUrl: 'https://example.test', getToken: () => current, onUnauthorized: jest.fn(), fetchImpl })
+    const asOf = api.session() // the picker opens
+    current = 'bix_b'
+    await expect(api.addTodoFiles('g1', 'c1', [file('a.txt')], jest.fn(), asOf)).rejects.toMatchObject({ status: 401 })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+  it('does not report a failed file once the account has changed', async () => {
+    let current: string | null = 'bix_a'
+    const fetchImpl = jest.fn(async () => {
+      current = 'bix_b'
+      return { ok: false, status: 500, text: async () => JSON.stringify({ error: 'boom' }) } as unknown as Response
+    }) as unknown as typeof fetch
+    const api = createApi({ baseUrl: 'https://example.test', getToken: () => current, onUnauthorized: jest.fn(), fetchImpl })
+    const onFail = jest.fn()
+    await expect(api.addTodoFiles('g1', 'c1', [file('a.txt'), file('b.txt')], onFail)).rejects.toMatchObject({ status: 401 })
+    expect(onFail).not.toHaveBeenCalled()
+  })
+})
+
+describe('uploads stop when the account changes while the file is read', () => {
+  // The Mac app reads a picked file with fetch(blob:) before posting it: switch accounts during that read.
+  const { Platform } = jest.requireActual<typeof import('react-native')>('react-native')
+  const os = Object.getOwnPropertyDescriptor(Platform, 'OS')
+  let current: string | null
+  let realFetch: typeof fetch
+  beforeEach(() => {
+    current = 'bix_a'
+    Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'web' })
+    realFetch = global.fetch
+    global.fetch = jest.fn(async () => {
+      current = 'bix_b'
+      return { blob: async () => new Blob(['abc']) }
+    }) as unknown as typeof fetch
+  })
+  afterEach(() => {
+    global.fetch = realFetch
+    if (os) Object.defineProperty(Platform, 'OS', os)
+  })
+  const file = { uri: 'blob:a', name: 'a.txt', type: 'text/plain', size: 3 }
+  const make = () => {
+    const fetchImpl = jest.fn() as unknown as typeof fetch
+    return { fetchImpl, api: createApi({ baseUrl: 'https://example.test', getToken: () => current, onUnauthorized: jest.fn(), fetchImpl }) }
+  }
+  it.each([
+    ['chat attachment', (api: ReturnType<typeof createApi>) => api.sendChatFile('instance:1', file, 'hi')],
+    ['file bot file', (api: ReturnType<typeof createApi>) => api.uploadFileBotFile('fb1', file)],
+    ['group files', (api: ReturnType<typeof createApi>) => api.sendGroupFiles('g1', [file], 'hi')],
+    ['voice note', (api: ReturnType<typeof createApi>) => api.transcribe('bot:1', 'blob:v')],
+  ])('%s', async (_name, run) => {
+    const { api, fetchImpl } = make()
+    await expect(run(api)).rejects.toMatchObject({ status: 401 })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+})
+
+it('a file-bot batch keeps the sign-in it started with', async () => {
+  let current: string | null = 'bix_a'
+  const fetchImpl = jest.fn() as unknown as typeof fetch
+  const api = createApi({ baseUrl: 'https://example.test', getToken: () => current, onUnauthorized: jest.fn(), fetchImpl })
+  const asOf = api.session()
+  current = 'bix_b'
+  await expect(api.uploadFileBotFile('fb1', { uri: 'file:///b.txt', name: 'b.txt', type: 'text/plain', size: 3 }, undefined, asOf)).rejects.toMatchObject({ status: 401 })
+  expect(fetchImpl).not.toHaveBeenCalled()
+})

@@ -15,6 +15,7 @@ import { canExportMessage } from '../../src/conversationText'
 import { useVoiceInput } from '../../src/useVoiceInput'
 import { canReadConversation, isViewing, setViewing, useConversationWindowFocus } from '../../src/viewing'
 import { chatReadPoint, markChatSeen } from '../../src/chatSeen'
+import { noteAlertsRead } from '../../src/alertReads'
 import { AttachSheet, Bubble, ChatHeader, ChatIntro, ChatWallpaper, Composer, DaySeparator, SelectionLayer, StarterChip, groupEdges } from '../../src/chatUi'
 import { currentStep } from '../../src/steps'
 import { clockTime, dayKey, dayLabel, sendingWord } from '../../src/format'
@@ -31,7 +32,7 @@ import type { ChatCommand, ChatMessage, ChatTranscript, InboxBot, PickedFile, Se
 import { addFiles, CODING_FILE_BYTES, isImageName, limitMb, MAX_FILE_BYTES, MAX_FILES_PER_MESSAGE, pickFailureText, pickFiles, tooLargeMessage } from '../../src/pickFile'
 import { pasteImageFile, usePastedPicture, useClipboardImage, type PasteResult } from '../../src/pasteImage'
 import { useWebFileIntake } from '../../src/webFileIntake'
-import { takeDelivery } from '../../src/share'
+import { takeDelivery, takesFiles } from '../../src/share'
 import { deliverLateSend, onLateSend } from '../../src/lateSends'
 import { addInFlight, inFlight as sendsOnTheWay, markLanded, pruneLanded, removeInFlight, useInFlight, type Flight } from '../../src/inFlight'
 import { TYPE_LABELS } from '../../src/theme'
@@ -250,11 +251,19 @@ export default function ChatScreen() {
         savedList.current = { key: cacheKey, list: r.messages }
       }
       // An external bot's alerts read here count as read.
-      const fresh = r.messages.filter(m => m.alert && shownInTranscript(m) && !markedRead.current.has(m.id)).map(m => m.id)
+      const freshAlerts = r.messages.filter(m => m.alert && shownInTranscript(m) && !markedRead.current.has(m.id))
+      const fresh = freshAlerts.map(m => m.id)
       if (fresh.length && !asked && isViewing({ type: 'chat', key }) && canReadConversation()) {
         for (const id of fresh) markedRead.current.add(id)
-        api.markAlertsRead(fresh, key.startsWith('inbox_bot:') ? key.slice('inbox_bot:'.length) : undefined).catch(() => {
+        // The Chats list drops this chat's count now, not on its next poll (src/alertReads.ts).
+        // Up to the newest alert shown, not a later reply: alerts and replies are read separately on
+        // the server, so a reply here does not prove every alert before it is here too.
+        // Only the alerts this request marks: not a hidden one (a silent reply), nor one an earlier
+        // request, perhaps still on its way, already covers.
+        const read = noteAlertsRead(key, Math.max(...freshAlerts.map(m => Date.parse(m.createdAt)).filter(Number.isFinite)))
+        api.markAlertsRead(fresh, key.startsWith('inbox_bot:') ? key.slice('inbox_bot:'.length) : undefined).then(read.confirmed, () => {
           for (const id of fresh) markedRead.current.delete(id)
+          read.failed()
         })
       }
       setBusy(r.busy)
@@ -455,10 +464,14 @@ export default function ChatScreen() {
     call: () => Promise<{ replyMessageId: string | null; userMessageId?: string; codingAttachmentPath?: string; replayed?: true }>,
   ) => {
     setSending(true)
+    // The account this send goes as (the call below takes the same sign-in, with nothing awaited between).
+    const asOf = api.session()
     const seen = new Set(messages.map((m) => m.id))
     // Whether the failed send is saved: until it is, its journal note is all that keeps it.
     let kept = true
     const fail = (msg: string, flags: Pick<FailedSend, 'doubt' | 'incompleteBatch'> = {}) => {
+      // Checked here as well as on entry to the catch: the receipt lookup below awaits.
+      if (!asOf.current()) return
       const failed: FailedSend = { ...local, status: 'error', seen: [...seen], recheckComplete: !flags.doubt, ...flags }
       // The chat was closed while this was on its way: give the retry to the chat if it
       // is open again, else keep it in the saved copy.
@@ -502,6 +515,9 @@ export default function ChatScreen() {
       setError(null)
       await load()
     } catch (e) {
+      // Another account signed in meanwhile: the send belongs to the one that left, so nothing of it
+      // is kept for a retry (sign-out already cleared that account's saved copies).
+      if (!asOf.current()) return
       // Refused before it was stored: if the chat was closed meanwhile, put it back in the saved queue.
       if (!mounted.current && e instanceof ApiError && e.status === 409 && REQUEUE.has(e.code)) {
         const again: LocalMessage = { ...local, status: 'pending' }
@@ -591,7 +607,7 @@ export default function ChatScreen() {
 
   // Picking only attaches: the file waits above the composer, so a caption can be
   // written first and the choice checked before anything is sent.
-  const canAttach = chattable && (coding || key.startsWith('instance:'))
+  const canAttach = chattable && (coding || takesFiles(key))
   const maxFiles = coding ? 1 : MAX_FILES_PER_MESSAGE
   // A coding chat's file goes to its own route, which takes 10 MB; a bot chat takes 100.
   const maxBytes = coding ? CODING_FILE_BYTES : MAX_FILE_BYTES
@@ -975,7 +991,7 @@ export default function ChatScreen() {
     <SafeAreaView style={{ flex: 1, backgroundColor: p.chatBg, overflow: 'hidden' }} edges={['top', 'bottom']}>
       <ChatHeader
         hideBack={desktopSplit}
-        avatar={<BotAvatar logo={bot?.logo} name={name} framework={avatarFramework} accent={params.color || bot?.color} size={34} />}
+        avatar={<BotAvatar logo={bot?.logo} icon={bot?.icon} seed={key} name={name} framework={avatarFramework} accent={params.color || bot?.color} size={34} />}
         title={name}
         onPressTitle={() => router.push({ pathname: '/bot/[key]', params: { key } })}
         titleHint={t('chats.botSettings')}
@@ -1058,7 +1074,7 @@ export default function ChatScreen() {
         ) : null}
         {loaded && reversed.length === 0 && !showTyping ? (
           <ChatIntro
-            avatar={<BotAvatar logo={bot?.logo} name={name} framework={avatarFramework} accent={params.color || bot?.color} size={72} />}
+            avatar={<BotAvatar logo={bot?.logo} icon={bot?.icon} seed={key} name={name} framework={avatarFramework} accent={params.color || bot?.color} size={72} />}
             title={name}
             subtitle={kind ? t('chat.kindBot', { kind }) : null}
             hint={!chattable ? t('chat.hintAlerts', { name }) : coding ? t('chat.hintCoding') : t('chat.hintChat')}

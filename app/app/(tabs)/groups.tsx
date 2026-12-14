@@ -131,7 +131,7 @@ function GroupRow({ group, now, unread }: { group: GroupListItem; now: Date; unr
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.chip }]}
     >
       <StatusMark tile status={groupRowStatus(group, unread)}>
-        <GroupAvatar logo={group.logo} topicIcon={group.topicIcon} name={group.name} count={group.members.length} />
+        <GroupAvatar logo={group.logo} icon={group.icon} seed={group.id} topicIcon={group.topicIcon} name={group.name} count={group.members.length} />
       </StatusMark>
       <View style={[styles.body, { borderBottomColor: p.border }]}>
         <View style={styles.top}>

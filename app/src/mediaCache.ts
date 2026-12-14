@@ -17,6 +17,17 @@ const PDF_ROOT = `${FileSystem.cacheDirectory ?? ''}chat-pdfs/`
 // for as long as the window is open. Without this every picture stayed a spinner there.
 const WEB = Platform.OS === 'web'
 const files = new Map<string, string>()
+/**
+ * Web only: the blob: addresses this cache made itself. They are released on sign-out, when no
+ * screen of the last account can still be drawing them. Never earlier: a chat bubble keeps its
+ * address and hands it to the gallery, copy and save. A picked file's own address (seedMedia)
+ * belongs to its picker. Full-size originals do not come here on the web (the viewer keeps its
+ * own copy and releases it on close), so what stays is chat-sized pictures.
+ */
+const owned = new Set<string>()
+function release(uri: string): void {
+  if (owned.delete(uri)) URL.revokeObjectURL(uri)
+}
 const pending = new Map<string, Promise<string | null>>()
 /** Each picture's shape once seen, so a bubble drawn again has the right size at once. */
 const ratios = new Map<string, number>()
@@ -67,7 +78,9 @@ function once(key: string, work: () => Promise<string | null>, remember = true):
     .then(async (uri) => {
       if (started !== generation) {
         // Signed out meanwhile: drop what this saved.
-        if (uri) await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined)
+        if (WEB) {
+          if (uri) release(uri)
+        } else if (uri) await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined)
         return null
       }
       if (uri && remember) files.set(key, uri)
@@ -117,7 +130,10 @@ export function cacheMedia(url: string, headers?: Record<string, string>): Promi
   return once(key, async () => {
     if (WEB) {
       const res = await fetch(url, { headers })
-      return res.ok ? URL.createObjectURL(await res.blob()) : null
+      if (!res.ok) return null
+      const uri = URL.createObjectURL(await res.blob())
+      owned.add(uri)
+      return uri
     }
     return cacheNativeMedia(key, async (tmp) => (await FileSystem.downloadAsync(url, tmp, { headers })).status === 200)
   })
@@ -177,6 +193,7 @@ export function clearMedia(): void {
   const keep = String(generation)
   pending.clear()
   files.clear()
+  for (const uri of [...owned]) release(uri)
   ratios.clear()
   if (!FileSystem.cacheDirectory) return
   pdfCleanup = pdfCleanup.then(() => FileSystem.deleteAsync(PDF_ROOT, { idempotent: true })).catch(() => undefined)

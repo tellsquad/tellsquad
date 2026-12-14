@@ -23,6 +23,7 @@ import { CHAT_FONT_CAP, TYPE_LABELS, TYPE_ORDER, usePalette } from '../../src/th
 import { API_BASE_URL } from '../../src/config'
 import { tabToRestore } from '../../src/lastTab'
 import { baselineChats, markChatSeen, useChatSeen } from '../../src/chatSeen'
+import { onAlertsReadConfirmed, useAlertReads, withAlertReads } from '../../src/alertReads'
 import { toast } from '../../src/toast'
 import { BotAvatar, Badge, Banner, StatusMark, FilterChip as Chip, FilterChipBar, Empty, LargeTitle, ListSearch, SettingsButton, SmallButton, mutedUntilLabel } from '../../src/ui'
 import type { BotType, FileBot, InboxBot } from '../../src/types'
@@ -54,7 +55,12 @@ function Chats() {
   const now = useNow()
   const desktopRail = useDesktopRail()
   const stamp = useRef(stamper<Awaited<ReturnType<typeof api.bots>>>()).current
-  const { data, error, stale, refreshing, reload, setData } = useLoad(async () => stamp(await api.bots()), { cacheKey: 'bots', pollMs: 8_000 })
+  const { data, error, stale, refreshing, reload, refresh, setData } = useLoad(async () => stamp(await api.bots()), { cacheKey: 'bots', pollMs: 8_000 })
+  // Alerts just read in a chat count as read here at once, and the list asks again once the server has them.
+  const alertReads = useAlertReads()
+  const refreshRef = useRef(refresh)
+  refreshRef.current = refresh
+  useEffect(() => onAlertsReadConfirmed((landed) => void refreshRef.current().then((ok) => ok && landed())), [])
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   // Saved chats (file bots) sit among the bots, placed by their newest item.
@@ -97,15 +103,15 @@ function Chats() {
   const pins = useMemo(() => data?.pins ?? [], [data])
   const pinSaves = useRef<Promise<void>>(Promise.resolve())
   const [menuFor, setMenuFor] = useState<InboxBot | null>(null)
-  const bots = useMemo(() => pinnedFirst(data?.bots ?? [], pins), [data, pins])
+  const bots = useMemo(() => pinnedFirst(withAlertReads(data?.bots ?? [], alertReads), pins), [data, pins, alertReads])
   const chatSeen = useChatSeen()
   const unread = bots.filter((bot) => isUnreadChat(bot, chatSeen)).length + friendsUnread
   // The tab's number follows this list at once (muted bots left out there).
   // Stamped with when the list was asked for: while this tab
   // is not on screen its copy goes stale, and must not go over the tab bar's newer number.
   useEffect(() => {
-    if (data) setTabBadge('chats', unreadChatCount(data.bots ?? [], new Date(), chatSeen) + friendsUnread, data.at ?? 0)
-  }, [data, chatSeen, friendsUnread])
+    if (data) setTabBadge('chats', unreadChatCount(withAlertReads(data.bots ?? [], alertReads), new Date(), chatSeen) + friendsUnread, data.at ?? 0)
+  }, [data, chatSeen, friendsUnread, alertReads])
   // Chats this phone has not opened yet start as read, so nothing lights up on install.
   useEffect(() => {
     if (data?.bots) baselineChats(data.bots.map((b) => ({ id: b.key, lastMessage: b.lastMessage })))
@@ -435,7 +441,7 @@ function BotRow({ bot, parentName, now, pinned, seenAt, onOptions, unread, descr
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.chip }]}
     >
       <StatusMark tile status={botRowStatus(bot, seenAt)} size={compact ? 36 : AVATAR}>
-        <BotAvatar logo={bot.logo} name={bot.name} framework={bot.type} accent={bot.color} size={compact ? 36 : AVATAR} />
+        <BotAvatar logo={bot.logo} icon={bot.icon} seed={bot.key} name={bot.name} framework={bot.type} accent={bot.color} size={compact ? 36 : AVATAR} />
       </StatusMark>
       <View style={[styles.rowBody, { borderBottomColor: p.border }, compact && styles.compactBody]}>
         <View style={styles.rowTop}>

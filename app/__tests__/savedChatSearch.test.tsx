@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react-native'
+import { FlatList } from 'react-native'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { router, useLocalSearchParams } from 'expo-router'
 import Chats from '../app/(tabs)/index'
@@ -21,7 +22,10 @@ const names = ['newest.pdf', 'Tax-Payment-Certificate-2025.pdf', 'Tax-Payment-Ce
 const mockApi = {
   bots: async () => ({ bots: [] }), friends: async () => ({ friends: [] }),
   fileBots: async () => ({ fileBots: [fileBot] }),
-  fileBotFiles: async () => ({ files: names.map(name => ({ id: name, kind: 'file', name, size: 42, createdAt: at })) }),
+  fileBotFiles: async () => ({ files: [
+    ...names.map(name => ({ id: name, kind: 'file', name, size: 42, createdAt: at })),
+    { id: 'note', kind: 'note', note: 'Tax reminder', createdAt: at },
+  ] }),
   searchSavedChats: jest.fn(async () => ({ matches: [{ fileBotId: fileBot.id, text: names[1] }] })),
 }
 const metrics = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 0, left: 0, right: 0, bottom: 0 } }
@@ -40,4 +44,22 @@ it('finds an older filename from Chats and opens File transfer with both matchin
   expect(await screen.findByText(names[1])).toBeTruthy()
   expect(screen.getByText(names[2])).toBeTruthy()
   expect(screen.queryByText(names[0])).toBeNull()
+
+  await fireEvent.press(screen.getByText('Files'))
+  expect(screen.getAllByText('Show in chat')).toHaveLength(2)
+  const scroll = jest.spyOn(FlatList.prototype, 'scrollToIndex')
+  await fireEvent.press(screen.getAllByText('Show in chat')[1])
+  await waitFor(() => expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ index: 2, viewPosition: 0.5 })))
+  expect(screen.getByText(names[0])).toBeTruthy()
+  expect(screen.getByText(names[2])).toBeTruthy()
+  expect(screen.queryByText('Show in chat')).toBeNull()
+  scroll.mockClear()
+  await fireEvent.press(screen.getByText('Back to results'))
+  await waitFor(() => expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ index: 1, viewPosition: 0.5 })))
+  scroll.mockRestore()
+  expect(screen.getByDisplayValue('Tax')).toBeTruthy()
+  expect(screen.queryByText(names[0])).toBeNull()
+  expect(screen.getAllByText('Show in chat')).toHaveLength(2)
+  await fireEvent.press(screen.getByText('All'))
+  expect(screen.getAllByText('Show in chat')).toHaveLength(3)
 })

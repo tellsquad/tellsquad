@@ -1,7 +1,7 @@
 import { rightClick } from '../../src/rightClick'
 import { WallpaperBubbles } from '../../src/WallpaperSurface'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, FlatList, Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, FlatList, Image, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native'
 import { Alert } from '../../src/notice'
 import { toast } from '../../src/toast'
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router'
@@ -74,7 +74,45 @@ export default function SavedChatScreen() {
   const [botMenu, setBotMenu] = useState(false)
   const [renamingBot, setRenamingBot] = useState(false)
   const all = useMemo(() => items.data?.files ?? [], [items.data])
-  const list = useMemo(() => filterSaved(all, tab, query), [all, tab, query])
+  const [focusId, setFocusId] = useState<string | null>(null)
+  const listRef = useRef<FlatList<FileBotFile>>(null)
+  const [jumpTo, setJumpTo] = useState<string | null>(null)
+  const inChat = focusId !== null
+  const list = useMemo(() => inChat ? all : filterSaved(all, tab, query), [all, tab, query, inChat])
+  const jumpIndex = jumpTo ? list.findIndex((f) => f.id === jumpTo) : -1
+  const visibleIds = useRef(new Set<string>())
+  const trackVisible = useCallback(({ viewableItems }: { viewableItems: Array<{ key: string }> }) => {
+    visibleIds.current = new Set(viewableItems.map((row) => row.key))
+  }, [])
+  const showResult = (id: string | null) => {
+    Keyboard.dismiss()
+    visibleIds.current.clear()
+    setJumpTo(id ?? focusId)
+    setFocusId(id)
+  }
+
+  // The two lists have different row heights. Wait for layout, then refine the
+  // estimated offset as the virtualized list measures the destination rows.
+  useEffect(() => {
+    if (!jumpTo) return
+    if (jumpIndex < 0) {
+      setJumpTo(null)
+      return
+    }
+    let delay = 100
+    let timer: ReturnType<typeof setTimeout>
+    const center = () => {
+      listRef.current?.scrollToIndex({ index: jumpIndex, viewPosition: 0.5, animated: false })
+      if (visibleIds.current.has(jumpTo)) {
+        setJumpTo(null)
+        return
+      }
+      timer = setTimeout(center, delay)
+      delay = Math.min(delay * 2, 1000)
+    }
+    timer = setTimeout(center, 50)
+    return () => clearTimeout(timer)
+  }, [jumpIndex, jumpTo, focusId])
   const title = bot?.name ?? initialName ?? t('saved.defaultName')
   const progress = busy ?? pdfProgress
   const waking = () => setBusy(t('files.wakingHost'))
@@ -100,19 +138,24 @@ export default function SavedChatScreen() {
     const ok = picked.filter((f) => !big.includes(f))
     let done = 0
     const failed: string[] = []
+    // Every file goes as the account that picked them: the batch stops if another one signs in.
+    const asOf = api.session()
     for (const f of ok) {
+      if (!asOf.current()) break
       setBusy(ok.length > 1 ? t('files.uploading', { n: done + 1, total: ok.length }) : t('saved.sendingFile'))
       try {
-        const row = await whileStarting(() => api.uploadFileBotFile(id, f), waking)
+        const row = await whileStarting(() => api.uploadFileBotFile(id, f, undefined, asOf), waking)
         // A photo sent from here is shown from the phone's own copy: never downloaded back.
         if (isSavedPicture(row)) seedMedia(savedPictureUrl(id, row.id, PREVIEW_WIDTH), f.uri)
         add(row)
         done++
       } catch (e) {
+        if (!asOf.current()) break
         failed.push(`${f.name}: ${errorMessage(e)}`)
       }
     }
     setBusy(null)
+    if (!asOf.current()) return
     const lines = [...big.map((f) => t('files.tooBig', { name: f.name, limit: limitMb(FILE_BOT_MAX_BYTES) })), ...failed]
     if (lines.length) {
       // Alert shows nothing in the Mac app: say it in the notice bar there.
@@ -377,6 +420,8 @@ export default function SavedChatScreen() {
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
             <Pressable
               onPress={() => {
+                setJumpTo(null)
+                setFocusId(null)
                 setSearching((s) => !s)
                 setQuery('')
               }}
@@ -393,12 +438,18 @@ export default function SavedChatScreen() {
         }
       />
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
-        {searching ? (
+        {inChat ? (
+          <Pressable accessibilityRole="button" onPress={() => showResult(null)} style={[styles.contextAction, { backgroundColor: p.card }]}>
+            <Ionicons name="arrow-back" size={18} color={p.primary} />
+            <Text style={{ color: p.primary, fontWeight: '600' }}>{t('saved.backToResults')}</Text>
+            <Text numberOfLines={1} style={{ color: p.secondary, flexShrink: 1 }}>{query}</Text>
+          </Pressable>
+        ) : searching ? (
           <View style={[styles.search, { backgroundColor: p.card }]}>
             <Ionicons name="search" size={16} color={p.secondary} />
             <TextInput
               value={query}
-              onChangeText={setQuery}
+              onChangeText={(text) => { setJumpTo(null); setQuery(text) }}
               autoFocus
               placeholder={t('saved.search')}
               placeholderTextColor={p.secondary}
@@ -407,13 +458,13 @@ export default function SavedChatScreen() {
             />
           </View>
         ) : null}
-        <View>
+        {!inChat && <View>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs} keyboardShouldPersistTaps="handled">
             {tabs.map((x) => (
-              <FilterChip key={x.key} label={x.label} active={tab === x.key} onPress={() => setTab(x.key)} />
+              <FilterChip key={x.key} label={x.label} active={tab === x.key} onPress={() => { setJumpTo(null); setTab(x.key) }} />
             ))}
           </ScrollView>
-        </View>
+        </View>}
         {items.error && !items.data ? <Banner text={items.error} /> : null}
         {items.data && list.length === 0 ? (
           all.length === 0 ? (
@@ -428,7 +479,15 @@ export default function SavedChatScreen() {
         ) : (
           <ChatWallpaper>
             <FlatList
+              key={inChat ? 'context' : 'results'}
+              ref={listRef}
               data={list}
+              initialScrollIndex={jumpIndex > 5 ? jumpIndex - 5 : undefined}
+              onViewableItemsChanged={trackVisible}
+              onScrollBeginDrag={() => { setJumpTo(null) }}
+              onScrollToIndexFailed={({ index, averageItemLength }) => {
+                listRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false })
+              }}
               inverted
               keyExtractor={(f) => f.id}
               keyboardShouldPersistTaps="handled"
@@ -441,7 +500,13 @@ export default function SavedChatScreen() {
                   <View style={{ marginTop: 6 }}>
                     {newDay ? <DaySeparator label={dayLabel(item.createdAt, now)} /> : null}
                     <View style={newDay ? { marginTop: 6 } : null}>
-                      <SavedItem fileBotId={id} item={item} onOpen={() => openSavedItem(item)} onMenu={() => setSheet(item)} />
+                      <SavedItem fileBotId={id} item={item} highlighted={focusId === item.id} onOpen={() => openSavedItem(item)} onMenu={() => setSheet(item)} />
+                      {!inChat && (query.trim() || tab !== 'all') ? (
+                        <Pressable accessibilityRole="button" onPress={() => showResult(item.id)} style={[styles.contextAction, styles.jump, { backgroundColor: p.card }]}>
+                          <Ionicons name="return-down-forward" size={16} color={p.primary} />
+                          <Text style={{ color: p.primary, fontWeight: '600' }}>{t('chatFiles.showInChat')}</Text>
+                        </Pressable>
+                      ) : null}
                     </View>
                   </View>
                 )
@@ -577,7 +642,7 @@ export default function SavedChatScreen() {
 }
 
 /** One saved item as the person's own bubble: a note, a picture, or a file row. */
-function SavedItem({ fileBotId, item, onOpen, onMenu }: { fileBotId: string; item: FileBotFile; onOpen: () => void; onMenu: () => void }) {
+function SavedItem({ fileBotId, item, highlighted, onOpen, onMenu }: { highlighted: boolean; fileBotId: string; item: FileBotFile; onOpen: () => void; onMenu: () => void }) {
   const outline = useContext(WallpaperBubbles)?.outline
   const p = usePalette()
   const picture = isSavedPicture(item)
@@ -593,7 +658,7 @@ function SavedItem({ fileBotId, item, onOpen, onMenu }: { fileBotId: string; ite
       onLongPress={onMenu} {...rightClick(onMenu)}
       delayLongPress={350}
       accessibilityHint={t('saved.longPress')}
-      style={[styles.bubble, outline, { backgroundColor: p.mineBubble }, picture && { padding: 4 }]}
+      style={[styles.bubble, outline, { backgroundColor: p.mineBubble }, picture && { padding: 4 }, highlighted && { borderColor: p.primary, borderWidth: 3 }]}
     >
       {item.kind === 'note' ? (
         <Markdown text={item.note ?? ''} bg={p.mineBubble} />
@@ -698,6 +763,8 @@ const styles = StyleSheet.create({
   tabs: { paddingHorizontal: 12, paddingVertical: 8 },
   none: { alignSelf: 'center', fontSize: 14, margin: 24, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12, overflow: 'hidden', textAlign: 'center' },
   busy: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginBottom: 6, borderRadius: 10, padding: 10 },
+  contextAction: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 44, paddingHorizontal: 12 },
+  jump: { alignSelf: 'flex-end', borderRadius: 16, marginTop: 3 },
   bubble: { alignSelf: 'flex-end', maxWidth: '84%', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 18, borderBottomRightRadius: 4 },
   meta: { fontSize: 11, marginTop: 3, alignSelf: 'flex-end' },
   fileRow: { flexDirection: 'row', alignItems: 'center' },

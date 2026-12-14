@@ -25,6 +25,11 @@ const WEB_DIR = path.join(__dirname, 'web')
  */
 const USE_KEYCHAIN = require('./package.json').botInboxKeychain === true
 if (!USE_KEYCHAIN) app.commandLine.appendSwitch('use-mock-keychain')
+// GPU rasterisation left some chat bubbles unpainted on the Mac (Intel, Electron 39): the white
+// fill went missing, so the wallpaper showed through behind black text, with white scraps only
+// at the corners. It depends on where the bubble lands in the flipped list, so it struck some
+// layouts and not others; CPU raster painted every one. Compositing stays on the GPU.
+app.commandLine.appendSwitch('disable-gpu-rasterization')
 // Test runs keep their own data folder so they never touch a real sign-in.
 // A build for another server keeps its own folder (named after that server), so a sign-in
 // is only ever read by a build for the server that issued it.
@@ -188,6 +193,12 @@ function createWindow() {
     if (isWebLink(url)) void shell.openExternal(url)
   })
   win.webContents.on('context-menu', (_event, params) => showEditMenu(params))
+  // Chromium's own highlight is dark grey while the window is in the background (macOS dark
+  // appearance), which hid black bubble text under it. A see-through blue keeps every text
+  // colour readable on white, blue and dark bubbles, focused or not.
+  win.webContents.on('dom-ready', () => {
+    void win?.webContents.insertCSS('::selection { background-color: rgba(10, 132, 255, 0.3); }').catch(() => undefined)
+  })
   // The renderer polls for Mac notifications. Keep it alive when the red button or ⌘W closes the window.
   win.on('close', (event) => {
     if (process.platform === 'darwin' && !quitting) {

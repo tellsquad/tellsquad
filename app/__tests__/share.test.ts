@@ -40,23 +40,28 @@ describe('shareTargets', () => {
   const bots = [
     bot('instance:h', 'hermes', '2026-11-07T10:00:00Z'),
     bot('inbox:w', 'inbox_bot', '2026-11-07T12:00:00Z', { sourceType: 'inbox_bot' }),
+    bot('inbox_bot:x', 'inbox_bot', '2026-11-07T09:00:00Z', { sourceType: 'inbox_bot' }),
+    bot('inbox_bot:nohook', 'inbox_bot', '2026-11-07T14:00:00Z', { sourceType: 'inbox_bot', chattable: false }),
     bot('coding_workspace:c', 'coding_workspace', '2026-11-07T13:00:00Z'),
     bot('instance:off', 'openclaw', null, { chattable: false }),
   ]
   const groups = [group('g1', '2026-11-07T11:00:00Z')]
   it('offers every chat for text, newest first, never coding workspaces', () => {
-    expect(shareTargets(bots, groups, 0).map((x) => x.key)).toEqual(['inbox:w', 'g1', 'instance:h'])
+    expect(shareTargets(bots, groups, 0).map((x) => x.key)).toEqual(['inbox:w', 'g1', 'instance:h', 'inbox_bot:x'])
   })
   it('offers only bots with a file route and groups for files', () => {
-    expect(shareTargets(bots, groups, 1).map((x) => x.key)).toEqual(['coding_workspace:c', 'g1', 'instance:h'])
-    expect(shareTargets(bots, groups, 2).map((x) => x.key)).toEqual(['g1', 'instance:h'])
+    expect(shareTargets(bots, groups, 1).map((x) => x.key)).toEqual(['coding_workspace:c', 'g1', 'instance:h', 'inbox_bot:x'])
+    expect(shareTargets(bots, groups, 2).map((x) => x.key)).toEqual(['g1', 'instance:h', 'inbox_bot:x'])
+  })
+  it('offers an external bot for files only when it has a webhook', () => {
+    expect(shareTargets(bots, groups, 3).map((x) => x.key)).not.toContain('inbox_bot:nohook')
   })
   it('puts the Saved chats first, for files and text alike', () => {
     const saved = [
       { id: 's-old', name: 'Old', createdAt: '2026-11-01T00:00:00Z', last: null },
       { id: 's-new', name: 'Saved', createdAt: '2026-11-01T00:00:00Z', last: { kind: 'file', text: 'a.csv', at: '2026-11-07T09:00:00Z' } },
     ] as unknown as FileBot[]
-    expect(shareTargets(bots, groups, 2, saved).map((x) => `${x.kind}:${x.key}`)).toEqual(['saved:s-new', 'saved:s-old', 'group:g1', 'chat:instance:h'])
+    expect(shareTargets(bots, groups, 2, saved).map((x) => `${x.kind}:${x.key}`)).toEqual(['saved:s-new', 'saved:s-old', 'group:g1', 'chat:instance:h', 'chat:inbox_bot:x'])
     expect(shareTargets(bots, groups, 0, saved)[0].kind).toBe('saved')
   })
 })

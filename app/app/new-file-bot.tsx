@@ -72,7 +72,7 @@ export default function NewFileBot() {
                 style={({ pressed }) => [styles.row, i > 0 && { borderTopColor: p.border, borderTopWidth: StyleSheet.hairlineWidth }, pressed && { backgroundColor: p.chip }]}
               >
                 <View style={[styles.radio, { borderColor: on ? p.primary : p.secondary, borderWidth: on ? 6 : 2 }]} />
-                <BotAvatar logo={b.logo} name={b.name} framework={b.type} accent={b.color} size={32} />
+                <BotAvatar logo={b.logo} icon={b.icon} seed={b.key} name={b.name} framework={b.type} accent={b.color} size={32} />
                 <View style={{ flex: 1, marginLeft: 10 }}>
                   <Text style={{ color: p.text, fontSize: 15, fontWeight: '600' }} numberOfLines={1}>{b.name}</Text>
                   <Text style={{ color: p.secondary, fontSize: 12, marginTop: 1 }}>{statusWord(b.status)}</Text>

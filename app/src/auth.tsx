@@ -6,6 +6,7 @@ import { clearMedia } from './mediaCache'
 import { mergeGroupReads, resetGroupSeen } from './groupSeen'
 import { resetTabBadges } from './tabBadges'
 import { resetChatSeen } from './chatSeen'
+import { resetAlertReads } from './alertReads'
 import * as WebBrowser from 'expo-web-browser'
 import * as Linking from 'expo-linking'
 import * as Device from 'expo-device'
@@ -111,6 +112,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     resetGroupSeen()
     resetTabBadges()
     resetChatSeen()
+    resetAlertReads()
     setStatus('signedOut')
     await SecureStore.deleteItemAsync(TOKEN_KEY).catch(() => undefined)
   }, [])

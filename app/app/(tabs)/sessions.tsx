@@ -188,7 +188,7 @@ export default function Sessions() {
           ) : item.kind === 'group' ? (
             <GroupSessionRow group={item.group} now={now} />
           ) : (
-            <SessionRowView session={{ ...item.session, logo: data?.logos?.[item.session.key] }} snippet={item.snippet} query={trimmed} now={now} onOptions={setMenuFor} />
+            <SessionRowView session={{ ...item.session, logo: data?.logos?.[item.session.key] ?? item.session.logo }} snippet={item.snippet} query={trimmed} now={now} onOptions={setMenuFor} />
           )
         }
       />
@@ -252,7 +252,7 @@ function GroupSessionRow({ group: g, now }: { group: GroupListItem; now: Date })
       accessibilityRole="button"
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.chip }]}
     >
-      <GroupAvatar logo={g.logo} topicIcon={g.topicIcon} name={g.name} count={g.members.length} />
+      <GroupAvatar logo={g.logo} icon={g.icon} seed={g.id} topicIcon={g.topicIcon} name={g.name} count={g.members.length} />
       <View style={[styles.body, { borderBottomColor: p.border }]}>
         <View style={[styles.top, { alignItems: 'flex-start' }]}>
           <Text style={[styles.title, { color: p.text }]} numberOfLines={1}>
@@ -293,7 +293,7 @@ function SessionRowView({
       accessibilityHint={t('sessions.rowHint')}
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.chip }]}
     >
-      <BotAvatar logo={s.logo} name={s.botName} framework={s.framework} />
+      <BotAvatar logo={s.logo} icon={s.icon} seed={s.key} name={s.botName} framework={s.framework} />
       <View style={[styles.body, { borderBottomColor: p.border }]}>
         <View style={[styles.top, { alignItems: 'flex-start' }]}>
           <Text style={[styles.title, { color: p.text }]} numberOfLines={1}>

@@ -8,6 +8,8 @@ export type PushRule = 'always' | 'urgent_only' | 'never'
 
 export interface InboxBot {
   logo?: string
+  /** Automatic icon: an id, null = draw a letter, absent = this app's own icon (servers from 2026-12-09). */
+  icon?: string | null
   key: string
   type: BotType
   name: string
@@ -63,6 +65,8 @@ export interface ChatTranscript {
 /** One conversation with one of the person's own bots (GET /api/mobile/sessions). */
 export interface SessionItem {
   logo?: string
+  /** Automatic icon: an id, null = draw a letter, absent = this app's own icon (servers from 2026-12-09). */
+  icon?: string | null
   key: string
   id: string
   botName: string
@@ -116,6 +120,8 @@ export interface SendChatResult {
 
 export interface GroupMember {
   logo?: string
+  /** Automatic icon: an id, null = draw a letter, absent = this app's own icon (servers from 2026-12-09). */
+  icon?: string | null
   id: string
   name: string
   avatarLetter: string
@@ -129,6 +135,8 @@ export interface GroupMember {
 
 export interface GroupListItem {
   logo?: string
+  /** Automatic icon: an id, null = draw a letter, absent = this app's own icon (servers from 2026-12-09). */
+  icon?: string | null
   topicIcon?: string | null
   readAt?: string | null
   id: string
@@ -175,12 +183,24 @@ export interface GroupCheck {
   /** Whether I ticked it. */
   mine: boolean
   canRemove: boolean
+  /** Whether I may change its text; missing on older servers (then no edit button). */
+  canEdit?: boolean
   /** A task: the one person who does it (servers from 2026-11-19). */
   assignee?: { userId: string; name: string; me: boolean } | null
   /** When a task is due by. */
   dueAt?: string | null
   /** Whether I am one who ticks it; missing on older servers (then everyone does). */
   canTick?: boolean
+  /** Files on a to-do, oldest first; missing on older servers. */
+  files?: TodoFile[]
+}
+
+/** A file on a group to-do. `url` is a signed link, good for a day; null when it cannot be opened. */
+export interface TodoFile {
+  id: string
+  name: string
+  size: number
+  url: string | null
 }
 
 export interface GroupPerson {
@@ -223,6 +243,8 @@ export interface GroupTranscript {
   conversationId?: string | null
   group: {
     logo?: string
+    /** Automatic icon: an id, null = draw a letter, absent = this app's own icon (servers from 2026-12-09). */
+    icon?: string | null
     topicIcon?: string | null
     id: string
     name: string

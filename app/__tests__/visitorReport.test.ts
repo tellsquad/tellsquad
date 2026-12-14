@@ -19,3 +19,13 @@ it('leaves unfamiliar and extended reports intact', () => {
   expect(visitorReport(title, [period, breakdown, 'Custom note'].join('\n'))).toBeNull()
   expect(visitorReport(title, [period, breakdown, 'Top sources: direct (3)', 'See notes'].join('\n'))).toBeNull()
 })
+
+it('reads an optional sign-up count after the breakdown', () => {
+  const report = visitorReport(title, [period, '3 new · 0 returning · 1 signed up', 'Top sources: search (3)'].join('\n'))
+  expect(report).toMatchObject({ breakdown: '3 new · 0 returning', signedUp: '1 signed up', total: '3' })
+  expect(visitorReport(title, [period, '3 new · 0 returning · 0 signed up'].join('\n'))).toMatchObject({ breakdown: '3 new · 0 returning', signedUp: undefined })
+  expect(visitorReport(title, [period, breakdown].join('\n'))?.signedUp).toBeUndefined()
+  for (const line of ['3 new · 0 returning · signed up', '3 new · 0 returning · 1 signed up today', '3 new · 0 returning ·  1 signed up']) {
+    expect(visitorReport(title, [period, line].join('\n'))).toBeNull()
+  }
+})

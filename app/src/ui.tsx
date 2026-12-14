@@ -5,6 +5,8 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons'
 import { botRole } from './botRole'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { groupAvatar } from './groupAvatar'
+import { autoIconLetter, autoIconTint } from '../shared/autoIcon'
+import { isGroupTopic } from '../shared/groupTopic'
 import { usePalette } from './theme'
 import { formatDate, t } from './i18n'
 import { formatClock } from './preferences'
@@ -22,8 +24,25 @@ function LogoImage({ uri, size }: { uri: string; size: number }) {
   return <Image accessible={false} source={{ uri }} resizeMode="contain" style={{ width: size, height: size, borderRadius: size * 0.3 }} />
 }
 
-export function BotAvatar({ logo, name, framework, accent, size = 38 }: { logo?: string; name: string; framework?: string; accent?: string; size?: number }) {
-  const { glyph, color, background } = botRole(name, framework)
+/** An automatically matched icon this build can draw; anything else falls back. */
+function drawableIcon(icon: string | null | undefined): string | null {
+  const glyphs = (MaterialCommunityIcons as { glyphMap?: Record<string, number> }).glyphMap
+  return icon && glyphs && Object.prototype.hasOwnProperty.call(glyphs, icon) ? icon : null
+}
+
+/**
+ * Order: the owner's uploaded logo, then the server's automatic icon (`icon`: an id, or null
+ * for "no clear purpose", which draws the name's first letter), then, from servers that send
+ * no `icon`, this app's own role icon. `seed` (the chat key) picks the colour of an
+ * automatic icon or letter, so bots with the same icon still differ.
+ */
+export function BotAvatar({ logo, icon, seed, name, framework, accent, size = 38 }: { logo?: string; icon?: string | null; seed?: string; name: string; framework?: string; accent?: string; size?: number }) {
+  const role = botRole(name, framework)
+  const auto = icon !== undefined
+  const autoGlyph = drawableIcon(icon)
+  const [autoInk, autoTile] = autoIconTint(seed ?? name)
+  const color = auto ? autoInk : role.color
+  const background = auto ? autoTile : role.background
   // External bots can have an owner-selected accent. Keep it recognizable in
   // both themes, with enough contrast even for very light chosen colours.
   const tint = framework === 'inbox_bot' && accent && /^#[0-9a-f]{6}$/i.test(accent)
@@ -34,9 +53,15 @@ export function BotAvatar({ logo, name, framework, accent, size = 38 }: { logo?:
   return (
     <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
       style={[styles.avatar, { width: size, height: size, borderRadius: size * 0.3, backgroundColor: tile }]}>
-      {logo ? <LogoImage uri={logo} size={size} /> : <MaterialCommunityIcons name={glyph} size={Math.round(size * 0.62)} color={ink} />}
+      {logo ? <LogoImage uri={logo} size={size} />
+        : auto && !autoGlyph ? <AutoLetter name={name} color={ink} size={size} />
+          : <MaterialCommunityIcons name={(autoGlyph ?? role.glyph) as React.ComponentProps<typeof MaterialCommunityIcons>['name']} size={Math.round(size * 0.62)} color={ink} />}
     </View>
   )
+}
+
+function AutoLetter({ name, color, size }: { name: string; color: string; size: number }) {
+  return <Text style={[styles.autoLetter, { color, fontSize: Math.round(size * 0.44) }]} maxFontSizeMultiplier={1}>{autoIconLetter(name)}</Text>
 }
 
 /**
@@ -82,9 +107,18 @@ export function StatusMark({ status, size = 38, tile = false, children }: { stat
 const STATUS_DONE = '#16a34a'
 
 /** Group topic tile with a badge showing the number of bots. */
-export function GroupAvatar({ logo, topicIcon, name, count, size = 38 }: { logo?: string; topicIcon?: string | null; name: string; count: number; size?: number }) {
+/** `seed` is the group id; colours match the web chat, which seeds with "group:<id>". */
+export function GroupAvatar({ logo, topicIcon, icon, seed, name, count, size = 38 }: { logo?: string; topicIcon?: string | null; icon?: string | null; seed?: string; name: string; count: number; size?: number }) {
   const p = usePalette()
-  const { glyph, color, background } = groupAvatar(name, topicIcon)
+  const topic = groupAvatar(name, topicIcon)
+  // A topic the owner saved wins over the automatic icon; with none saved, the server's
+  // icon (or its letter, for a name with no clear purpose) replaces the keyword topic.
+  const auto = icon !== undefined && !isGroupTopic(topicIcon)
+  const autoGlyph = drawableIcon(icon)
+  const [autoInk, autoTile] = autoIconTint(seed ? `group:${seed}` : name)
+  const glyph = auto ? autoGlyph : topic.glyph
+  const color = auto ? autoInk : topic.color
+  const background = auto ? autoTile : topic.background
   const badge = Math.max(13, Math.round(size * 0.3))
   return (
     <View
@@ -94,8 +128,8 @@ export function GroupAvatar({ logo, topicIcon, name, count, size = 38 }: { logo?
     >
       <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
         style={[styles.avatar, { width: size, height: size, borderRadius: size * 0.3, backgroundColor: background }]}>
-        {logo ? <LogoImage uri={logo} size={size} /> : <MaterialCommunityIcons name={glyph} size={Math.round(size * 0.6)} color={color}
-          style={count > 0 && { marginRight: size * 0.07, marginBottom: size * 0.08 }} />}
+        {logo ? <LogoImage uri={logo} size={size} /> : glyph ? <MaterialCommunityIcons name={glyph as React.ComponentProps<typeof MaterialCommunityIcons>['name']} size={Math.round(size * 0.6)} color={color}
+          style={count > 0 && { marginRight: size * 0.07, marginBottom: size * 0.08 }} /> : <AutoLetter name={name} color={color} size={size} />}
       </View>
       {count > 0 ? (
         // Tucked tightly onto the bottom-right corner so it never crowds row text or dividers.
@@ -320,6 +354,7 @@ const styles = StyleSheet.create({
   markBadge: { position: 'absolute', borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
   avatar: { alignItems: 'center', justifyContent: 'center' },
   avatarText: { color: '#ffffff', fontWeight: '700' },
+  autoLetter: { fontWeight: '700' },
   groupBadgeRing: { position: 'absolute', borderRadius: 999, padding: 2 },
   groupBadge: { flexDirection: 'row', alignItems: 'center', borderRadius: 999 },
   chip: { paddingHorizontal: 14, paddingVertical: 8, minHeight: 44, justifyContent: 'center', borderRadius: 14, marginRight: 8 },

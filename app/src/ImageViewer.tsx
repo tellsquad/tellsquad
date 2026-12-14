@@ -539,7 +539,8 @@ const fresh = (key: string): Got => ({ key, preview: null, previewFailed: false,
  * so the viewer never sits empty and opening it again is instant. Without one: the picture as
  * given, with a spinner until it has loaded.
  */
-function useViewerPicture(source: ImageSrc, visible: boolean) {
+/** Exported for tests. */
+export function useViewerPicture(source: ImageSrc, visible: boolean) {
   const key = source.uri
   const [got, setGot] = useState<Got>(() => fresh(key))
   const cur = got.key === key ? got : fresh(key)
@@ -560,14 +561,40 @@ function useViewerPicture(source: ImageSrc, visible: boolean) {
         if (alive && u) update(k, { preview: u })
       })
     }
-    // Keeps downloading after the viewer closes: the next opening finds it on this device.
-    if (!cachedMedia(source.uri)) {
+    let own: string | null = null
+    // Closing or swiping away cancels an original still downloading.
+    const abort = new AbortController()
+    if (cachedMedia(source.uri)) {
+      // Already on this device.
+    } else if (Platform.OS === 'web') {
+      // The Mac app keeps pictures in memory, not on disk: an original (often several MB) stays
+      // only while it is on screen, in its own address released on close, instead of piling up
+      // in the shared cache for as long as the window is open.
+      void fetch(source.uri, { headers: source.headers, signal: abort.signal })
+        .then(async (res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          const u = URL.createObjectURL(await res.blob())
+          if (!alive) return URL.revokeObjectURL(u)
+          own = u
+          update(k, { full: u })
+        })
+        .catch(() => {
+          if (alive) update(k, { fullFailed: true })
+        })
+    } else {
+      // Keeps downloading after the viewer closes: the next opening finds it on this device.
       void cacheMedia(source.uri, source.headers).then((u) => {
         if (alive) update(k, u ? { full: u } : { fullFailed: true })
       })
     }
     return () => {
       alive = false
+      abort.abort()
+      if (own) {
+        URL.revokeObjectURL(own)
+        // Opening it again fetches a new copy rather than drawing the released address.
+        update(k, { full: null, loaded: false })
+      }
     }
     // headers are read once per picture; a new token does not change the picture.
     // eslint-disable-next-line react-hooks/exhaustive-deps

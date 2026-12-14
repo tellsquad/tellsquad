@@ -2,6 +2,7 @@ import { useWallpaper } from './wallpaper'
 import { WallpaperBubbles, useWallpaperBubbles, WallpaperSurface } from './WallpaperSurface'
 import { VisitorSummary } from './VisitorSummary'
 import { visitorReport } from './visitorReport'
+import { reportIcon } from './reportIcon'
 import { rightClick } from './rightClick'
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ActivityIndicator, BackHandler, Image, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, ToastAndroid, View, useWindowDimensions } from 'react-native'
@@ -306,14 +307,21 @@ export function Bubble({
   const { files: mediaFiles, rest: body } = mine ? { files: [] as MediaFile[], rest: content } : splitMediaLines(content)
   const report = alertTitle && !mine && !localUri && !mediaFiles.length && attachmentName && isHtmlName(attachmentName)
     ? visitorReport(alertTitle, body) : null
-  const fileRow = (name: string) => (
-    <View style={[styles.fileRow, { marginBottom: body ? 6 : 0, backgroundColor: mine ? p.mineQuoteBg : p.chip }]}>
-      <Ionicons name="document-text-outline" size={26} color={p.primary} />
-      <Text style={{ color: mine ? p.onMine : p.text, fontSize: 15, flexShrink: 1 }} numberOfLines={2}>
-        {name}
-      </Text>
-    </View>
-  )
+  const fileRow = (name: string) => {
+    const kind = mine ? null : reportIcon(name)
+    return (
+      <View style={[styles.fileRow, { marginBottom: body ? 6 : 0, backgroundColor: mine ? p.mineQuoteBg : p.chip }]}>
+        {kind ? (
+          <View style={[styles.reportTile, { backgroundColor: kind.color }]} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+            <Ionicons name={kind.icon} size={21} color="#fff" style={kind.mirror ? { transform: [{ scaleX: -1 }] } : null} />
+          </View>
+        ) : <Ionicons name="document-text-outline" size={26} color={p.primary} />}
+        <Text style={{ color: mine ? p.onMine : p.text, fontSize: 15, flexShrink: 1 }} numberOfLines={2}>
+          {name}
+        </Text>
+      </View>
+    )
+  }
   // Lifted onto the chat's selection layer, drawn where the bubble is (see textSelection).
   const selectText = () =>
     bubbleRef.current?.measureInWindow((x, y, width) =>
@@ -401,8 +409,8 @@ export function Bubble({
     !report && !!time && !typing && !sending && !!body && mediaFiles.length === 0 && !(alert && alert.actions.length > 0 && onAction) && (mine || (blocks && endsInText(blocks)))
   const timeRoom = inlineTime ? (
     // Painted in the bubble's own colour: Android draws a nested 'transparent' Text in full colour,
-    // which showed the time twice there.
-    <Text style={[styles.timeRoom, { color: bubbleColor }]} aria-hidden accessibilityElementsHidden accessible={false} importantForAccessibility="no" maxFontSizeMultiplier={MESSAGE_FONT_CAP}>
+    // which showed the time twice there. Not selectable, or a selection's highlight shows it on the Mac.
+    <Text style={[styles.timeRoom, { color: bubbleColor, userSelect: 'none' }]} aria-hidden accessibilityElementsHidden accessible={false} importantForAccessibility="no" maxFontSizeMultiplier={MESSAGE_FONT_CAP}>
       {'\u00a0\u00a0\u00a0'}
       {time}
     </Text>
@@ -1195,6 +1203,14 @@ async function openChatDocument(url: string, name: string, message: string | und
   }
 }
 
+/**
+ * Open a file the server keeps (a signed link): an .html page sealed off in the app, a PDF in
+ * the phone's viewer, anything else in the browser or, on the Mac, its own app.
+ */
+export function openAttachment(url: string, name: string, mediaHeaders: () => Record<string, string> | undefined): void {
+  void openChatDocument(url, name, undefined, mediaHeaders, () => openFile(url, name))
+}
+
 /** Open a file in the in-app browser, saying so first: a download gives no other sign it started. */
 function openFile(url: string, name: string) {
   if (isHtmlName(name) && sealedPageAvailable) {
@@ -1262,6 +1278,7 @@ const styles = StyleSheet.create({
   mention: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 16, marginRight: 8, marginBottom: 6, borderWidth: StyleSheet.hairlineWidth, maxWidth: '100%' },
   image: { width: IMAGE_WIDTH, height: IMAGE_WIDTH, borderRadius: 14, marginBottom: 4 },
   fileRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8, paddingHorizontal: 10, borderRadius: 9 },
+  reportTile: { width: 36, height: 36, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
   composer: { alignSelf: 'center', width: '100%', maxWidth: 960, flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: 10, paddingVertical: 8 },
   pending: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingTop: 8 },
   replyBar: { flex: 1, borderLeftWidth: 3, paddingLeft: 8 },
@@ -1324,7 +1341,7 @@ export function MentionBar({
 }: {
   value: string
   /** `note`: "Lead" or the bot's role, so the right bot is easy to pick. */
-  names: { name: string; logo?: string; botType?: string; letter: string; color: string; note?: string | null }[]
+  names: { name: string; logo?: string; icon?: string | null; key?: string; botType?: string; letter: string; color: string; note?: string | null }[]
   onPick: (next: string) => void
 }) {
   const p = usePalette()
@@ -1342,7 +1359,7 @@ export function MentionBar({
           accessibilityLabel={t('chat.mention', { name: n.name })}
           style={[styles.mention, { backgroundColor: p.card, borderColor: p.border }]}
         >
-          {n.botType ? <BotAvatar logo={n.logo} name={n.name} framework={n.botType} accent={n.color} size={18} /> : <Avatar letter={n.letter} color={n.color} size={18} />}
+          {n.botType ? <BotAvatar logo={n.logo} icon={n.icon} seed={n.key} name={n.name} framework={n.botType} accent={n.color} size={18} /> : <Avatar letter={n.letter} color={n.color} size={18} />}
           <Text style={{ color: p.text, marginLeft: 6, fontSize: 14, flexShrink: 1 }} numberOfLines={1}>
             {n.name}
             {n.note ? <Text style={{ color: p.secondary, fontSize: 12 }}>{`  ${n.note}`}</Text> : null}

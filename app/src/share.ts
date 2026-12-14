@@ -59,6 +59,11 @@ export type ShareTarget =
   | { kind: 'group'; key: string; name: string; group: GroupListItem; at: string }
   | { kind: 'saved'; key: string; name: string; fileBot: FileBot; at: string }
 
+/** Bot chats whose route takes files: Hermes/OpenClaw (into the workspace) and external bots (as a link to their webhook). */
+export function takesFiles(key: string): boolean {
+  return key.startsWith('instance:') || key.startsWith('inbox_bot:')
+}
+
 /**
  * Where a share can go, most recent first. Coding chats accept one file per message.
  */
@@ -66,7 +71,7 @@ export function shareTargets(bots: InboxBot[], groups: GroupListItem[], fileCoun
   const chats: ShareTarget[] = bots
     .filter((b) => b.chattable && (b.type === 'coding_workspace'
       ? fileCount === 1 && b.key.startsWith('coding_workspace:')
-      : fileCount === 0 || b.key.startsWith('instance:')))
+      : fileCount === 0 || takesFiles(b.key)))
     .map((b) => ({ kind: 'chat', key: b.key, name: b.name, bot: b, at: b.lastMessage?.at ?? '' }))
   const rooms: ShareTarget[] = groups.map((g) => ({ kind: 'group', key: g.id, name: g.name, group: g, at: g.lastMessage?.at ?? '' }))
   // Saved chats come first: keeping a file for yourself is the commonest share.

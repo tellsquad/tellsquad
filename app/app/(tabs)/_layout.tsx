@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Platform, StyleSheet, useWindowDimensions } from 'react-native'
 import { Tabs } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useApi } from '../../src/auth'
 import { baselineChats, useChatSeen } from '../../src/chatSeen'
+import { onAlertsReadConfirmed, useAlertReads, withAlertReads } from '../../src/alertReads'
 import { DESKTOP_RAIL_WIDTH, DesktopNavRail, type NavSection } from '../../src/DesktopShell'
 import { useFriends } from '../../src/friendsUi'
 import { baselineGroups, unreadGroups, useGroupSeen } from '../../src/groupSeen'
@@ -36,13 +37,17 @@ export default function TabsLayout() {
   const groups = useLoad(async () => ({ at: Date.now(), ...(await api.groups(true)) }), { pollMs: 20_000 })
   const seen = useGroupSeen()
   const chatSeen = useChatSeen()
+  const alertReads = useAlertReads()
+  const refreshBots = useRef(bots.refresh)
+  refreshBots.current = bots.refresh
+  useEffect(() => onAlertsReadConfirmed((landed) => void refreshBots.current().then((ok) => ok && landed())), [])
   const friends = useFriends(30_000)
   const friendsUnread = (friends.data?.friends ?? []).filter((f) => isUnreadFriend(f, seen)).length
   useEffect(() => {
     if (!bots.data) return
     baselineChats(bots.data.bots.map((bot) => ({ id: bot.key, lastMessage: bot.lastMessage })))
-    setTabBadge('chats', unreadChatCount(bots.data.bots, new Date(), chatSeen) + friendsUnread, bots.data.at)
-  }, [bots.data, chatSeen, friendsUnread])
+    setTabBadge('chats', unreadChatCount(withAlertReads(bots.data.bots, alertReads), new Date(), chatSeen) + friendsUnread, bots.data.at)
+  }, [bots.data, chatSeen, friendsUnread, alertReads])
   useEffect(() => {
     if (!groups.data) return
     baselineGroups(groups.data.groups ?? [])
