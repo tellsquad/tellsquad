@@ -22,6 +22,7 @@ import * as Store from './secureStore'
 import { launchAttempt, saveIndependentSession, endIndependentSession } from './sessionBoundary'
 import { setIndependentAccount } from './share'
 import { t } from './i18n'
+import { AgentConnections } from './AgentConnections'
 import { usePalette } from './theme'
 import { setUpdateHold } from './updateHold'
 import {
@@ -369,6 +370,7 @@ export function Access({ welcome }: { welcome: (buttons: ReactNode) => ReactNode
 
 function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> }) {
   const p = usePalette()
+  const [agents, setAgents] = useState(false)
   const [listing, setListing] = useState<Listing>()
   const [room, setRoom] = useState<Room>()
   const [mode, setMode] = useState<Room['kind'] | 'join'>()
@@ -506,6 +508,7 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
         <>
           <ScrollView contentContainerStyle={{ gap: 10 }} keyboardShouldPersistTaps="handled">
             <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+              <Button label={t('mcp.title')} icon="git-network-outline" disabled={busy || !listing} onPress={() => setAgents(true)} />
               {(Object.keys(options) as Array<keyof typeof options>).map((key) => (
                 <Button
                   key={key}
@@ -555,6 +558,7 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
               </Pressable>
             ))}
           </ScrollView>
+          {agents && listing && <AgentConnections source={{ session, rooms: listing.rooms }} close={() => setAgents(false)} />}
           <Button label={t('settings.signOut')} onPress={signOut} disabled={busy} />
         </>
       )}

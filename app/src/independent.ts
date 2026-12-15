@@ -53,7 +53,7 @@ export function restore(raw: string | null) {
 export async function request(
   server: string | Account,
   action: string,
-  data: Record<string, string | number> = {},
+  data: Record<string, string | number | boolean | string[]> = {},
 ) {
   const target =
     typeof server === 'string' ? { origin: serverOrigin(server), token: '' } : account(server.origin, server.token)
@@ -81,6 +81,7 @@ export async function request(
     const text = await res.text()
     if (text.length > 1100000) throw new Failure(502)
     const v = JSON.parse(text)
+    if (['agents', 'revokeAgent', 'addAgent'].includes(action)) return v // Validated in AgentConnections for both account types.
     const valid =
       v &&
       (

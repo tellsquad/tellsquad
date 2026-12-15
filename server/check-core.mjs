@@ -1,13 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import * as agentTools from './mcp.ts'
 import { openInbox, path, hash } from './core.ts'
 import { login, providers } from './social.ts'
 const url = 'https://chat.example.org' + path
 function fixture(t) {
   const sent = new Map()
-  const app = openInbox(':memory:', async (to, code) => {
-    sent.set(to, code)
-  })
+  const app = openInbox(
+    ':memory:',
+    async (to, code) => {
+      sent.set(to, code)
+    },
+    [],
+    agentTools,
+  )
   t.after(() => app.close())
   async function call(action, params = {}, token = '', status = 200) {
     const res = await app.handle(
@@ -155,4 +161,109 @@ test('room-local ordering, leaving and restoring capacity', async (t) => {
   await create(409)
   await call('leave', one, a)
   await create()
+})
+
+test('MCP is limited to the chosen chats, permissions, membership and session', async (t) => {
+  const { app, user, call } = fixture(t)
+  const a = await user('owner@example.org'),
+    b = await user('other@example.org')
+  const bot = await call('create', { kind: 'bot', title: 'Builds' }, a)
+  const hidden = await call('create', { kind: 'direct', title: 'Private' }, a)
+  const group = await call('create', { kind: 'group', title: 'Shared' }, b)
+  const rpc = async (key, method, params = {}, status = 200, headers = {}, id = 1) => {
+    const res = await app.handleMcp(
+      new Request(url + '/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + key, ...headers },
+        body: JSON.stringify({ jsonrpc: '2.0', ...(id ? { id } : {}), method, params }),
+      }),
+      '127.0.0.1',
+    )
+    assert.equal(res.status, status, method)
+    return status === 200 ? res.json() : null
+  }
+  const use = async (key, name, args = {}) => await rpc(key, 'tools/call', { name, arguments: args })
+  const value = async (...args) => JSON.parse((await use(...args)).result.content[0].text)
+  const proposal = { label: 'Claude Code', write: false, chats: [bot.room] }
+  await call('addAgent', proposal, b, 400)
+  await call('addAgent', proposal, bot.key, 403)
+  await call('addAgent', { ...proposal, write: 'false' }, a, 400)
+  const ro = await call('addAgent', proposal, a)
+  assert.ok(!JSON.stringify(await call('agents', {}, a)).includes(ro.key))
+  await rpc(a, 'ping', {}, 401)
+  await rpc(bot.key, 'ping', {}, 401)
+  await rpc(ro.key, 'ping', {}, 403, { Origin: 'https://unrelated.example' })
+  await call('list', {}, ro.key, 401)
+  assert.equal(
+    (await rpc(ro.key, 'initialize', { protocolVersion: '2025-06-18' })).result.protocolVersion,
+    '2025-06-18',
+  )
+  await rpc(ro.key, 'notifications/initialized', {}, 202, {}, null)
+  assert.equal((await rpc(ro.key, 'tools/list')).result.tools.length, 2)
+  assert.deepEqual(await value(ro.key, 'list_chats'), [
+    { id: bot.room, title: 'Builds', kind: 'bot', canSend: false },
+  ])
+  assert.ok((await use(ro.key, 'send_message', { chat: bot.room, text: 'no' })).error)
+  assert.ok((await use(ro.key, 'read_messages', { chat: hidden.room })).error)
+  await call('revokeAgent', { id: ro.id }, b)
+  await rpc(ro.key, 'ping')
+  await call('revokeAgent', { id: ro.id }, a)
+  await rpc(ro.key, 'ping', {}, 401)
+  await call('join', await call('invite', group, b), a)
+  const { key } = await call('addAgent', { ...proposal, write: true, chats: [bot.room, group.room] }, a)
+  assert.equal((await rpc(key, 'tools/list')).result.tools.length, 3)
+  assert.ok((await use(key, 'send_message', { chat: hidden.room, text: 'no' })).error)
+  assert.ok((await use(key, 'send_message', { chat: bot.room, text: 'a', action: 'leave' })).error)
+  await rpc(
+    key,
+    'tools/call',
+    { name: 'send_message', arguments: { chat: bot.room, text: 'no' } },
+    202,
+    {},
+    null,
+  )
+  assert.deepEqual(await value(key, 'send_message', { chat: bot.room, text: 'Build status?' }), {
+    sent: true,
+  })
+  const messages = (await call('read', {}, bot.key)).messages
+  assert.equal(messages.length, 1)
+  assert.equal(messages[0].body, 'Build status?')
+  await call('send', { body: 'Passed' }, bot.key)
+  assert.equal((await value(key, 'read_messages', { chat: bot.room, limit: 1 }))[0].body, 'Passed')
+  await call('leave', group, a)
+  await call('join', await call('invite', group, b), a)
+  assert.ok((await use(key, 'read_messages', { chat: group.room })).error)
+  await call('logout', {}, a)
+  await rpc(key, 'ping', {}, 401)
+})
+
+test('agent connections expire with the issuing session and never store usable keys', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  const store = agentTools.agentStore(db)
+  const proposal = { action: 'addAgent', label: 'Codex', chats: ['bot'], write: false }
+  const add = (data, until) => store.manage('me', 'session', data, ['bot'], until)
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  assert.equal(add(proposal, now), null)
+  assert.equal(add({ ...proposal, chats: [] }), null)
+  assert.equal(add({ ...proposal, chats: ['bot', 'bot'] }), null)
+  const short = add(proposal, now + 1000)
+  assert.equal(short.expires, now + 1000)
+  assert.equal(store.lookup(short.key).owner, 'me')
+  assert.ok(!JSON.stringify(db.prepare('SELECT * FROM agent_access').all()).includes(short.key))
+  const long = add(proposal)
+  assert.equal(long.expires, now + 30 * 86400000)
+  Date.now.mock.mockImplementation(() => now + 1000)
+  assert.equal(store.lookup(short.key), null)
+  assert.ok(store.lookup(long.key))
+  for (let i = 1; i < 25; i++) assert.ok(add(proposal))
+  assert.equal(add(proposal), null)
+  assert.deepEqual(store.sessions('me'), ['session'])
+  assert.deepEqual(store.sessions('other'), [])
+  store.disconnect('session', 'other')
+  assert.ok(store.lookup(long.key))
+  store.disconnect('session', 'me')
+  assert.equal(store.lookup(long.key), null)
 })

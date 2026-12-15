@@ -1,6 +1,22 @@
 import type { Messages } from './en'
 
 export const zhHans: Messages = {
+  'mcp.title': "连接智能体 (MCP)",
+  'mcp.choose': "选择聊天和机器人",
+  'mcp.readHint': "智能体可以读取所选聊天的近期消息，最长 30 天。你可以在此断开连接，提前撤销授权。",
+  'mcp.write': "允许以我的身份发送消息",
+  'mcp.risk': "机器人可能执行操作并消耗额度。请仅授权可信的智能体。",
+  'mcp.create': "创建连接",
+  'mcp.connections': "已连接的智能体",
+  'mcp.read': "只读",
+  'mcp.revoke': "断开连接",
+  'mcp.share': "1. 将配置发给智能体",
+  'mcp.instruction': "请通过 Streamable HTTP MCP 连接 Tellsquad，使用 {variable} 作为 Bearer 令牌。不要让我把密钥粘贴到聊天中。仅用 list_chats 测试连接。",
+  'mcp.copySetup': "复制配置",
+  'mcp.secret': "2. 保存私密密钥",
+  'mcp.keyHint': "在客户端环境中设置 {variable} 后重启客户端。切勿将密钥粘贴到聊天中。密钥只能在此复制。",
+  'mcp.copyKey': "复制密钥",
+  'mcp.until': "有效期至 {date}",
   'access.tagline': "与好友和机器人聊天，无需 OpenClaw Launch 账号。",
   'access.host': "连接自己的服务器",
   'access.trust': "请仅连接可信服务器。管理员可以读取你的邮箱和消息。",

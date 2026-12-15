@@ -355,6 +355,7 @@ export function createApi(opts: ApiOptions) {
       return opts.baseUrl + '/api/mobile/conversation-tools/' + enc(token)
     },
 
+    agentAccess: (data: import('./agentSetup').AgentAction) => request<unknown>('POST', '/api/mobile/agents', data),
     bots: (forBadge = false) => readList<BotList>('/api/mobile/bots', forBadge),
     setPins: (keys: string[]) => request<{ pins: string[] }>('PUT', '/api/mobile/pins', { keys }),
     setLogo: async (key: string, file: PickedFile | null) => {

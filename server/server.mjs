@@ -4,6 +4,7 @@ import { isIP } from 'node:net'
 import { isAbsolute } from 'node:path'
 import nodemailer from 'nodemailer'
 import { openInbox, path } from './core.ts'
+import * as agentTools from './mcp.ts'
 import { login, providers } from './social.ts'
 
 process.umask(0o077)
@@ -34,11 +35,14 @@ const inbox = openInbox(
     })
   },
   providers(),
+  agentTools,
 )
 
 createServer({ requestTimeout: 15000 }, async (incoming, out) => {
   try {
-    if (incoming.url.split('?')[0] !== path) {
+    const pathname = incoming.url.split('?')[0]
+    const isMcp = pathname === path + '/mcp'
+    if (!isMcp && pathname !== path) {
       out.writeHead(404).end()
       return
     }
@@ -54,8 +58,9 @@ createServer({ requestTimeout: 15000 }, async (incoming, out) => {
       headers,
       ...(method === 'POST' ? { body: Readable.toWeb(incoming), duplex: 'half' } : {}),
     })
-    const res =
-      method === 'GET' && inbox.limit('oauth:' + ip, 30)
+    const res = isMcp
+      ? await inbox.handleMcp(req, ip)
+      : method === 'GET' && inbox.limit('oauth:' + ip, 30)
         ? await login(req, PUBLIC_ORIGIN + path, inbox.grant)
         : await inbox.handle(req, ip)
     out.writeHead(res.status, Object.fromEntries(res.headers)).end(Buffer.from(await res.arrayBuffer()))

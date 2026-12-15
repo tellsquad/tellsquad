@@ -16,10 +16,10 @@ Run the service as a dedicated unprivileged user. Create a persistent directory 
 | SMTP_FROM | Sender address authorized by the mail provider |
 | PORT | Optional loopback port, defaults to 8787 |
 
-Start with `npm start`. Forward only `/api/tellsquad/v1`, including query parameters, over HTTPS. Overwrite X-Real-IP with the actual client address. For example, inside an nginx HTTPS server block directly facing clients:
+Start with `npm start`. Forward `/api/tellsquad/v1` and its `/mcp` endpoint over HTTPS. Preserve query parameters and the Authorization header. Overwrite X-Real-IP with the actual client address. For example, inside an nginx HTTPS server block directly facing clients:
 
 ```nginx
-location = /api/tellsquad/v1 {
+location ~ ^/api/tellsquad/v1(?:/mcp)?$ {
     client_max_body_size 16k;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_pass http://127.0.0.1:8787;
@@ -46,3 +46,15 @@ curl "$PUBLIC_ORIGIN/api/tellsquad/v1" \
 ```
 
 Use `{"action":"read"}` for the latest 50 messages in chronological order. To fetch older messages, supply the oldest sequence number as `before`. Each room retains up to 2,000 messages. The app displays the latest 50 and refreshes in the foreground. Each message can contain up to 3,000 UTF-16 code units. Server limits include 60 sends per minute per sender per room and 2,000 daily per user or bot.
+
+## MCP for agents
+
+From Chats, choose **Connect an agent (MCP)**. Each connection has its own private bearer key and can access only the selected chats. Use the URL `https://chat.example.org/api/tellsquad/v1/mcp` on your own domain. This endpoint accepts stateless Streamable HTTP POST requests. Clients that require OAuth or a persistent SSE stream are unsupported.
+
+| Tool | Behavior |
+| --- | --- |
+| `list_chats` | Returns the approved chat IDs, names, types and whether the agent can send. |
+| `read_messages` | Takes a `chat` ID and an optional `limit` from 1 to 50. Returns the latest text messages in chronological order, 10 by default. |
+| `send_message` | Available only with sending enabled. Takes a `chat` ID and `text` of up to 3,000 UTF-16 code units. Sends as the user. Read the chat later for a bot reply. |
+
+The server stores a hash of each key. A user can have up to 25 connections, each with 1 to 20 chats. Leaving a chat removes it from all that user's connections. Rejoining requires fresh permission. Access expires with the issuing session or after 30 days, whichever comes first. If a key is lost or exposed, disconnect the agent and create a new connection. Disconnect explicitly before signing out offline.

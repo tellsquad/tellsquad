@@ -6,6 +6,7 @@ import { DateTimePickerAndroid } from '@react-native-community/datetimepicker'
 import * as WebBrowser from 'expo-web-browser'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { toast } from '../src/toast'
+import { AgentConnections } from '../src/AgentConnections'
 import { ActionSheet } from '../src/ActionSheet'
 import { useApi, useAuth } from '../src/auth'
 import { DesktopSubShell, useDesktopRail } from '../src/DesktopShell'
@@ -33,6 +34,7 @@ export default function Settings() {
   const retryPush = usePushRetry()
   const me = useLoad(() => api.me())
 
+  const [agents, setAgents] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
   const confirmSignOut = () => setSigningOut(true)
 
@@ -66,6 +68,12 @@ export default function Settings() {
             <Text style={{ color: p.danger, fontSize: 13.5, fontWeight: '600' }}>{t('settings.signOut')}</Text>
           </Pressable>
         </View>
+        <Pressable accessibilityRole="button" onPress={() => setAgents(true)} style={[styles.linkRow, { borderTopColor: p.border, borderTopWidth: StyleSheet.hairlineWidth }]}>
+          <Ionicons name="git-network-outline" size={19} color={p.primary} />
+          <Text style={{ color: p.text, fontSize: 15.5, flex: 1, marginHorizontal: 12 }}>{t('mcp.title')}</Text>
+          <Ionicons name="chevron-forward" size={17} color={p.secondary} />
+        </Pressable>
+        {agents && <AgentConnections source={{ api }} close={() => setAgents(false)} />}
       </View>
     </>
   )

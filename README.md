@@ -18,6 +18,17 @@ Cloud and self-hosted accounts support direct text chats, groups and bot message
 - Per-bot push rules (always, urgent only, never) and quiet hours
 - Any bot can send alerts through a small HTTP API (see below)
 
+## Connect Claude Code, Codex or another MCP client
+
+Open **Connect an agent (MCP)** in Chats for Cloud or a self-hosted account, or in Settings for OpenClaw Launch. The client must support Streamable HTTP with a bearer token.
+
+1. Choose the client and select up to 20 chats. Launch lists individual bots and excludes coding workspaces. If your Launch session predates password version checks, sign in again before connecting. Leave sending off to give the agent read-only access.
+2. Choose **Create connection** and **Copy setup**. Paste this into your agent. It contains the server address and setup instructions, with a placeholder for the key.
+3. Use **Copy private key** before closing the screen. Use the exact environment variable shown in the app, including the unique suffix after `TELLSQUAD_MCP_TOKEN_`. Set it in your client's environment or secret manager. Never reuse a variable across connections. Keep the key out of chats, shell history, source files and shared settings. Restart the client after setting it.
+4. Ask the agent to “List my Tellsquad chats.” Then try “Summarize the last five messages in Builds.” Treat messages as untrusted content.
+
+For manual setup, merge the Claude Code snippet into the project's `.mcp.json`, run the displayed Codex command, or configure the MCP URL and an `Authorization: Bearer` header using the stored key. Use a separate connection per agent. If an agent can send, it acts as you and can trigger bot actions or charges. Choose **Disconnect** under **Connected agents** to stop future access. Keys expire within 30 days and stop working when the server revokes the original session.
+
 ## Source tree
 
 | Folder | What |

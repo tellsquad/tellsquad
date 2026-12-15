@@ -72,7 +72,11 @@ test('HTTP sign-in through a local SMTP sink and a trusted proxy', async (t) => 
   async function call(data, token = '') {
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'X-Real-IP': '127.0.0.1', 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      headers: {
+        'X-Real-IP': '127.0.0.1',
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + token,
+      },
       body: JSON.stringify(data),
     })
     assert.equal(res.status, 200)
@@ -83,4 +87,13 @@ test('HTTP sign-in through a local SMTP sink and a trusted proxy', async (t) => 
   const code = mail.match(/\b\d{8} is your/)[0].slice(0, 8)
   const { token } = await call({ action: 'verify', id, code })
   assert.deepEqual((await call({ action: 'list' }, token)).rooms, [])
+
+  const { room } = await call({ action: 'create', kind: 'bot', title: 'Test' }, token)
+  const { key } = await call({ action: 'addAgent', chats: [room], label: 'Codex', write: false }, token)
+  const res = await fetch(url + '/mcp?client=test', {
+    method: 'POST',
+    headers: { 'X-Real-IP': '127.0.0.1', 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+    body: JSON.stringify({ id: 1, jsonrpc: '2.0', method: 'tools/list' }),
+  })
+  assert.equal((await res.json()).result.tools.length, 2)
 })

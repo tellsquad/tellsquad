@@ -7,6 +7,22 @@
  * tn(key, n) picks the variant for n and fills `{count}`.
  */
 export const en = {
+  'mcp.title': "Connect an agent (MCP)",
+  'mcp.choose': "Choose chats and bots",
+  'mcp.readHint': "The agent can read recent messages in selected chats for up to 30 days. Disconnect it here to end access sooner.",
+  'mcp.write': "Allow sending as me",
+  'mcp.risk': "Bots may take actions and spend credits. Only allow agents you trust.",
+  'mcp.create': "Create connection",
+  'mcp.connections': "Connected agents",
+  'mcp.read': "Read only",
+  'mcp.revoke': "Disconnect",
+  'mcp.share': "1. Share setup with your agent",
+  'mcp.instruction': "Connect Tellsquad via Streamable HTTP MCP. Use {variable} as the bearer token. Never ask me to paste it into chat. Test with list_chats only.",
+  'mcp.copySetup': "Copy setup",
+  'mcp.secret': "2. Save your private key",
+  'mcp.keyHint': "Set {variable} in your client’s environment, then restart it. Never paste the key into chat. You can only copy it here.",
+  'mcp.copyKey': "Copy private key",
+  'mcp.until': "Until {date}",
   'access.tagline': "Chat with people and bots. No OpenClaw Launch account required.",
   'access.host': "Connect your own server",
   'access.trust': "Only connect to a server you trust. Its operator can read your email and messages.",

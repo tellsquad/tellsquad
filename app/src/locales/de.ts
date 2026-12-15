@@ -1,6 +1,22 @@
 import type { Messages } from './en'
 
 export const de: Messages = {
+  'mcp.title': "Agent verbinden (MCP)",
+  'mcp.choose': "Chats und Bots auswählen",
+  'mcp.readHint': "Der Agent kann bis zu 30 Tage lang aktuelle Nachrichten dieser Chats lesen. Trenne die Verbindung hier, um den Zugriff früher zu beenden.",
+  'mcp.write': "In meinem Namen senden",
+  'mcp.risk': "Bots können Aktionen ausführen und Guthaben verbrauchen. Erlaube dies nur vertrauenswürdigen Agenten.",
+  'mcp.create': "Verbindung erstellen",
+  'mcp.connections': "Verbundene Agenten",
+  'mcp.read': "Nur lesen",
+  'mcp.revoke': "Trennen",
+  'mcp.share': "1. Konfiguration mit dem Agenten teilen",
+  'mcp.instruction': "Verbinde Tellsquad über Streamable HTTP MCP. Verwende {variable} als Bearer-Token. Bitte mich nie, den Schlüssel in den Chat einzufügen. Teste nur mit list_chats.",
+  'mcp.copySetup': "Konfiguration kopieren",
+  'mcp.secret': "2. Privaten Schlüssel sichern",
+  'mcp.keyHint': "Setze {variable} in der Umgebung des Clients und starte ihn neu. Füge den Schlüssel nie in einen Chat ein. Du kannst ihn nur hier kopieren.",
+  'mcp.copyKey': "Privaten Schlüssel kopieren",
+  'mcp.until': "Bis {date}",
   'access.tagline': "Mit Menschen und Bots chatten. Kein OpenClaw Launch-Konto nötig.",
   'access.host': "Eigenen Server verbinden",
   'access.trust': "Nur vertrauenswürdige Server verwenden. Betreiber können deine E-Mail und Nachrichten lesen.",
