@@ -1,3 +1,5 @@
+import { FileCover } from './FileCover'
+import { previewKind } from '../shared/filePreview'
 import { useWallpaper } from './wallpaper'
 import { WallpaperBubbles, useWallpaperBubbles, WallpaperSurface } from './WallpaperSurface'
 import { VisitorSummary } from './VisitorSummary'
@@ -495,6 +497,7 @@ export function Bubble({
           </Pressable>
         ) : report ? null : url ? (
           <Pressable onPress={() => void openChatDocument(url, attachmentName || t('chat.attachmentFallback'), galleryId, mediaHeaders, () => openFile(url, attachmentName || t('chat.attachmentFallback')))} accessibilityRole="link" accessibilityLabel={t('chat.openFile', { name: attachmentName || t('chat.attachmentLower') })}>
+            {own && attachmentName && previewKind(attachmentName) ? <FileCover name={attachmentName} url={url} /> : null}
             {fileRow(attachmentName || t('chat.attachmentFallback'))}
           </Pressable>
         ) : !localUri && attachmentName ? (
@@ -504,10 +507,11 @@ export function Bubble({
         {viewerSource && !openInGallery ? <ImageViewer source={viewerSource} name={attachmentName || t('chat.imageAlt')} visible={viewing} onClose={() => setViewing(false)} /> : null}
         {typing && steps?.length ? <WorkSteps steps={steps} spaced={!!text} /> : typing && !text ? <TypingDots /> : null}
         {report ? <VisitorSummary report={report} /> : body && !mine ? <Markdown text={body} parsed={blocks} mentions={mentions} bg={bubbleColor} labels={!!alert} trailing={timeRoom} /> : null}
+        {mediaFiles.length > 0 && <View style={mediaFiles.length > 1 ? { flexDirection: 'row', flexWrap: 'wrap', width: 252, maxWidth: '100%', gap: 6 } : undefined}>
         {mediaFiles.map((f, i) => (
-          <View key={`${i}:${f.value}`} style={{ marginTop: body || i > 0 ? 6 : 0 }}>
+          <View key={`${i}:${f.value}`} style={{ marginTop: body ? 6 : 0, width: mediaFiles.length > 1 ? '48%' : undefined }}>
             {chatKey ? (
-              <BotFile chatKey={chatKey} fileGroup={fileGroup} file={f} galleryId={galleryId} sub={i + 1} />
+              <BotFile compact={mediaFiles.length > 1} chatKey={chatKey} fileGroup={fileGroup} file={f} galleryId={galleryId} sub={i + 1} />
             ) : (
               <>
                 {fileRow(f.name)}
@@ -516,6 +520,7 @@ export function Bubble({
             )}
           </View>
         ))}
+        </View>}
         {body && mine ? (
           <Text style={{ color: p.onMine, fontSize: 15, lineHeight: 22, paddingHorizontal: showsImage ? CAPTION_INSET : 0 }} maxFontSizeMultiplier={MESSAGE_FONT_CAP}>
             {linkParts(body).map((part, i) =>
@@ -1007,7 +1012,7 @@ function AlertButtons({ alert, onAction }: { alert: NonNullable<ChatMessage['ale
  * the app's own sign-in) and opens full screen. Documents use the device's opener
  * when available, with a short-lived link for browser downloads.
  */
-function BotFile({ chatKey, fileGroup, file, galleryId, sub }: { chatKey: string; fileGroup?: string; file: MediaFile; galleryId?: string; sub: number }) {
+function BotFile({ chatKey, fileGroup, file, galleryId, sub, compact }: { compact: boolean; chatKey: string; fileGroup?: string; file: MediaFile; galleryId?: string; sub: number }) {
   const groupQuery = fileGroup ? `&group=${encodeURIComponent(fileGroup)}` : ''
   const p = usePalette()
   const { api, mediaHeaders } = useAuth()
@@ -1092,7 +1097,7 @@ function BotFile({ chatKey, fileGroup, file, galleryId, sub }: { chatKey: string
             <Image
               key={attempt}
               source={bubbleSource}
-              style={[imageBoxStyle(shape), loaded ? null : { backgroundColor: p.chip }]}
+              style={[compact ? { width: '100%', height: 100, borderRadius: 10 } : imageBoxStyle(shape), loaded ? null : { backgroundColor: p.chip }]}
               resizeMode="contain"
               onError={() => {
                 // The saved copy would not open: drop it, so the next try downloads it again.
@@ -1110,7 +1115,7 @@ function BotFile({ chatKey, fileGroup, file, galleryId, sub }: { chatKey: string
               accessibilityLabel={file.name}
             />
           ) : (
-            <View style={[imageBoxStyle(shape), { backgroundColor: p.chip, alignItems: 'center', justifyContent: 'center' }]}>
+            <View style={[compact ? { width: '100%', height: 100, borderRadius: 10 } : imageBoxStyle(shape), { backgroundColor: p.chip, alignItems: 'center', justifyContent: 'center' }]}>
               <ActivityIndicator color={p.secondary} />
             </View>
           )}
@@ -1121,8 +1126,9 @@ function BotFile({ chatKey, fileGroup, file, galleryId, sub }: { chatKey: string
   }
   return (
     <Pressable onPress={() => void open()} accessibilityRole="link" accessibilityLabel={t('chat.openFile', { name: file.name })}>
+      {!remote && previewKind(file.name) ? <FileCover name={file.name} url={source.uri} compact={compact} /> : null}
       <View style={styles.fileRow}>
-        <Ionicons name="document-text-outline" size={26} color={p.primary} />
+        <Ionicons name="document-text-outline" size={compact ? 18 : 26} color={p.primary} />
         <Text style={{ color: p.text, fontSize: 15, flexShrink: 1 }} numberOfLines={2}>
           {file.name}
         </Text>

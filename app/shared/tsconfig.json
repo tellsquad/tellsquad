@@ -9,6 +9,8 @@
   },
   "include": [
     "groupTopic.ts",
-    "autoIcon.ts"
+    "autoIcon.ts",
+    "chatTasks.ts",
+    "filePreview.ts"
   ]
 }

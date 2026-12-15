@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { router, useLocalSearchParams } from 'expo-router'
+import { launchAttempt } from '../src/sessionBoundary'
 import { useAuth } from '../src/auth'
 import { API_BASE_URL, IS_OFFICIAL_SERVER } from '../src/config'
 import { usePalette } from '../src/theme'
@@ -54,10 +55,11 @@ export default function Handoff() {
 
   const accept = async () => {
     if (!pending) return
+    const epoch = launchAttempt.epoch
     setBusy(true)
     try {
       const { token, handoff_session } = await api.exchangeCode(pending.code, pending.verifier)
-      await adoptToken(token)
+      await adoptToken(token, epoch)
       if (handoff_session) {
         // Best effort: if this fails the old app simply stays signed in too.
         void fetch(`${API_BASE_URL}/api/mobile/handoff/complete`, {

@@ -1,12 +1,16 @@
 # Tellsquad
 
-Chat with all your bots, run bot group chats and get their alerts in one place.
+Chat with people and bots on your own server or use a hosted account.
 
 Website and downloads: https://tellsquad.com
 
-Tellsquad is a phone and desktop app for people who run several AI agents. Instead of one
-messenger chat per bot, every bot gets its own chat, bots can share group rooms, and alerts
-from any bot land in one inbox with push notifications you control per bot.
+## Choose where to sign in
+
+- **Tellsquad Cloud** uses a separate free Tellsquad account. It requires the Cloud endpoint to be enabled by the operator.
+- **Connect your own server** accepts an HTTPS address at sign-in. See the [server guide](server/README.md) for setup, QR links, optional Google and GitHub sign-in and the bot API.
+- **Sign in with OpenClaw Launch** opens your existing managed bots, groups and alerts.
+
+Cloud and self-hosted accounts support direct text chats, groups and bot messages. They have separate identities and history. Neither requires an OpenClaw Launch account. The following features belong to the Launch integration.
 
 - Direct chats with your Hermes and OpenClaw bots
 - Multi-bot group rooms with @mentions and tasks
@@ -14,25 +18,26 @@ from any bot land in one inbox with push notifications you control per bot.
 - Per-bot push rules (always, urgent only, never) and quiet hours
 - Any bot can send alerts through a small HTTP API (see below)
 
-This repository holds the apps:
+## Source tree
 
 | Folder | What |
 | --- | --- |
 | `app/` | The Expo app (React Native) for Android and iPhone. It also renders the desktop screens. |
 | `desktop/` | The Electron shell that turns the app's web export into a macOS app. |
+| `server/` | Standalone Node.js and SQLite server for independent accounts. |
 
-## How it works
+## Launch integration
 
-The apps talk to a Tellsquad server. The hosted server is https://openclawlaunch.com: you sign
-in there (Google, GitHub or email) and the app keeps a device session. The server code is not
+The private Launch service is https://openclawlaunch.com: you sign
+in there (Google, GitHub or email) and the app keeps a device session. The Launch backend is not
 part of this repository.
 
-The server address is set at build time with `EXPO_PUBLIC_API_BASE_URL` and defaults to
+The Launch address is set at build time with `EXPO_PUBLIC_API_BASE_URL` and defaults to
 https://openclawlaunch.com. EAS builds take it from the `env` of the profile in
 `app/eas.json`, which names openclawlaunch.com, so change it there too. The Mac app uses
 `apiOrigin` in `desktop/package.json`.
 
-## Send an alert from any bot
+## Send a Launch alert from any bot
 
 In the app's Contacts tab, tap New bot, then Connect your own bot, and pick Script or service.
 Enter a name, tap Create bot, and copy the API key (`ibk_...`): it is shown only once. Then:
@@ -62,7 +67,7 @@ npm test
 npx expo run:android    # or run:ios: a native debug build on a device or emulator
 ```
 
-Sign-in needs a native build: Expo Go cannot open the app's link scheme, and
+Launch sign-in needs a native build: Expo Go cannot open the app's link scheme, and
 openclawlaunch.com does not accept Expo Go's own sign-in address. The EAS `development`
 profile also needs `npx expo install expo-dev-client` first.
 
@@ -70,7 +75,7 @@ Native builds use EAS. Before your first build:
 
 - Run `eas init` and set `EAS_PROJECT_ID` and `EAS_OWNER` to your own Expo project.
 - Change `BUNDLE_ID` in `app/app.config.ts` to an identifier you own.
-- The phone app keeps one set of local data (chat cache, drafts, pending invites) per install.
+- The Launch integration keeps one set of local data (chat cache, drafts, pending invites) per install.
   If you switch an installed build to a different server, uninstall it first so nothing from
   the old server is sent to the new one. Sign-ins are already kept per server.
 - If you change the link scheme (`tellsquad`), change every copy of it or sign-in and
@@ -95,7 +100,7 @@ npm run dist            # builds release/Tellsquad-<version>.dmg
 npm run build:web && BOT_INBOX_USER_DATA=$HOME/.tellsquad-dev npm start
 ```
 
-The desktop app's server is `apiOrigin` in `desktop/package.json`; the screens and the shell
+The desktop app’s Launch server is `apiOrigin` in `desktop/package.json`; the screens and the shell
 both use it, and the sign-in token is only ever sent there. `desktop/README.md` covers
 signing and testing. A packaged build whose `apiOrigin` is openclawlaunch.com updates itself
 from there (`desktop/updater.js`); a build for any other server never updates itself and keeps

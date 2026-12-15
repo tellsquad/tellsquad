@@ -58,6 +58,7 @@ function makeApi(overrides: Record<string, jest.Mock> = {}) {
   const base: Record<string, jest.Mock> = {
     // Every send here is made and answered under the same sign-in.
     session: jest.fn(() => ({ current: () => true })),
+    chatTasks: jest.fn(async () => ({ tasks: [] })),
     chatMessages: jest.fn(async () => ({ messages: [], busy: false, botStatus: 'running', session: { id: 's1', title: 'Chat', current: true } })),
     bots: jest.fn(async () => ({ bots: [] })),
     sendChat: jest.fn(async () => ({ userMessageId: 'u1', replyMessageId: null })),
@@ -183,6 +184,22 @@ describe('1:1 chat screen sending', () => {
   beforeEach(() => {
     store.clear()
     clearDrafts()
+  })
+
+  it('opens scheduling from a single icon, independently of sending a message', async () => {
+    mockApi = makeApi()
+    await openChat()
+    expect(screen.getAllByLabelText('Scheduled tasks')).toHaveLength(1)
+    expect(screen.queryByText('Scheduled tasks')).toBeNull()
+    await fireEvent.press(screen.getByLabelText('Scheduled tasks'))
+    await fireEvent.press(await screen.findByText('New task'))
+    await fireEvent.changeText(screen.getByLabelText('Task name'), 'Daily report')
+    await fireEvent.changeText(screen.getByLabelText('What should the bot do?'), 'Summarize sales')
+    await fireEvent.press(screen.getByText('Save'))
+    await waitFor(() => expect(mockApi.chatTasks).toHaveBeenCalledWith(KEY, expect.objectContaining({
+      action: 'create', session: 's1', config: expect.objectContaining({ title: 'Daily report', repeat: 'daily' }),
+    })))
+    expect(mockApi.sendChat).not.toHaveBeenCalled()
   })
 
   it('sends what was typed with a send id, and shows it', async () => {

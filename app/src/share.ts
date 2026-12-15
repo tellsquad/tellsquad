@@ -80,6 +80,15 @@ export function shareTargets(bots: InboxBot[], groups: GroupListItem[], fileCoun
 }
 
 let incoming: IncomingShare | null = null
+let independent = false
+let shareEpoch = 0
+export const currentShareEpoch = () => shareEpoch
+export function setIndependentAccount(active: boolean) {
+  independent = active
+  shareEpoch++
+  dropShare(incoming)
+  deliveries.clear()
+}
 export const currentShare = (): IncomingShare | null => incoming
 export const clearShare = () => {
   incoming = null
@@ -99,7 +108,11 @@ export function dropShare(held: IncomingShare | null): void {
 }
 
 /** Files from inside the app (a file bot's file) go through the same "Send to…" screen. */
-export function startShare(files: PickedFile[]): void {
+export function startShare(files: PickedFile[], epoch = shareEpoch): boolean {
+  if (independent || epoch !== shareEpoch) {
+    for (const f of files) if (f.uri.startsWith('blob:')) URL.revokeObjectURL(f.uri)
+    return false
+  }
   incoming = {
     files: files.filter((f) => f.size === null || f.size <= MAX_FILE_BYTES),
     text: '',
@@ -109,6 +122,7 @@ export function startShare(files: PickedFile[]): void {
     skipped: 0,
   }
   setUpdateHold('share-waiting', true)
+  return true
 }
 
 /** Reads a share waiting in the native module; true when there is one to show. */
@@ -117,7 +131,12 @@ export async function checkShare(): Promise<boolean> {
   // Held from before the native side takes the share (it copies the files first) until it
   // is sent or dropped: it lives only in memory, and signing in first can take a while.
   setUpdateHold('share-waiting', true)
+  const epoch = shareEpoch
   const raw = await ShareIntake.takeShare().catch(() => null)
+  if (independent || epoch !== shareEpoch) {
+    if (!incoming) setUpdateHold('share-waiting', false)
+    return false
+  }
   const s = raw ? toIncoming(raw) : null
   if (s) incoming = s
   else if (!incoming) setUpdateHold('share-waiting', false)

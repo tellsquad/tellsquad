@@ -28,7 +28,7 @@ import { AttachSheet, ChatHeader, ChatIntro, ChatWallpaper, Composer, DaySeparat
 import { ImageViewer } from '../../src/ImageViewer'
 import { Markdown } from '../../src/Markdown'
 import { SavedAvatar } from '../../src/SavedAvatar'
-import { startShare } from '../../src/share'
+import { currentShareEpoch, startShare } from '../../src/share'
 import { clockTime, dayKey, dayLabel } from '../../src/format'
 import { usePalette } from '../../src/theme'
 import { Banner, FilterChip } from '../../src/ui'
@@ -390,8 +390,9 @@ export default function SavedChatScreen() {
             onPress: act(async () => {
               // One download at a time: a second tap would replace the share the first is opening.
               if (busy) return
+              const epoch = currentShareEpoch()
               const local = await fetchFile(sheet)
-              startShare([local])
+              if (!startShare([local], epoch)) return
               router.push('/share')
             }),
           },

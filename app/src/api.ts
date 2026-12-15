@@ -371,6 +371,8 @@ export function createApi(opts: ApiOptions) {
     /** `harness`: a coding workspace's sub-bot only, the coding agent it runs. */
     addSubBot: (instanceId: string, name: string, harness?: string) =>
       request<{ key: string; name: string; ready: boolean }>('POST', '/api/mobile/sub-bots', harness ? { instanceId, name, harness } : { instanceId, name }, true, 95_000),
+    chatTasks: (key: string, action?: import('../shared/chatTasks').TaskAction) =>
+      request<import('../shared/chatTasks').TaskList>(action ? 'POST' : 'GET', `/api/mobile/chats/${enc(key)}/tasks`, action),
     /** A 1:1 transcript: the current session, or an earlier one by id. */
     chatMessages: (key: string, session?: string) =>
       request<ChatTranscript>('GET', `/api/mobile/chats/${enc(key)}/messages${session ? `?session=${enc(session)}` : ''}`),

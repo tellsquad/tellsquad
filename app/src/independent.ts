@@ -1,0 +1,137 @@
+// These accounts have their own server, token namespace and storage. Never use the
+// Launch request helper, which handles the signed-in customer's device session.
+export const cloudOrigin = 'https://openclawlaunch.com'
+export const endpoint = '/api/tellsquad/v1'
+export const accountKey = 'tellsquad_independent_v1'
+export type Account = { origin: string; token: string }
+export type Room = {
+  id: string
+  title: string
+  owner: string
+  kind: 'direct' | 'group' | 'bot'
+  preview?: string
+  inviteOpen: 0 | 1
+}
+export type Message = { seq: number; sender: string; body: string; at: number }
+export type Listing = { user: string; rooms: Room[] }
+export class Failure extends Error {
+  status: number
+  constructor(status: number) {
+    super('Tellsquad request failed')
+    this.status = status
+  }
+}
+
+export function serverOrigin(raw: string) {
+  const value = raw.trim().replace(/\/$/, '')
+  if (value.length > 255 || !/^https:\/\/[a-z0-9.-]+(:[0-9]{1,5})?$/i.test(value)) throw new Failure(400)
+  const url = new URL(value)
+  if (
+    url.origin !== value.toLowerCase() ||
+    !url.hostname.split('.').every((x) => /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/i.test(x))
+  )
+    throw new Failure(400)
+  return url.origin
+}
+
+const opaque = (value: unknown) => typeof value === 'string' && /^[\w-]{43}$/.test(value)
+const human = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{16}$/.test(value)
+export function account(origin: string, token: unknown): Account {
+  if (typeof token !== 'string' || !/^ts1_[\w-]{43}$/.test(token)) throw new Failure(400)
+  return { origin: serverOrigin(origin), token }
+}
+export function restore(raw: string | null) {
+  if (!raw) return null
+  try {
+    const saved = JSON.parse(raw)
+    return account(saved.origin, saved.token)
+  } catch {
+    return null
+  }
+}
+
+export async function request(
+  server: string | Account,
+  action: string,
+  data: Record<string, string | number> = {},
+) {
+  const target =
+    typeof server === 'string' ? { origin: serverOrigin(server), token: '' } : account(server.origin, server.token)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 20000)
+  try {
+    const res = await fetch(target.origin + endpoint, {
+      method: 'POST',
+      credentials: 'omit',
+      redirect: 'error',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(target.token ? { Authorization: 'Bearer ' + target.token } : {}),
+      },
+      body: JSON.stringify({ ...data, action }),
+    })
+    if (!res.ok) throw new Failure(res.status)
+    if (
+      res.redirected ||
+      (res.url && res.url !== target.origin + endpoint) ||
+      Number(res.headers.get('content-length')) > 1100000
+    )
+      throw new Failure(502)
+    const text = await res.text()
+    if (text.length > 1100000) throw new Failure(502)
+    const v = JSON.parse(text)
+    const valid =
+      v &&
+      (
+        {
+          info: () => v.protocol === 'tellsquad-1' && Array.isArray(v.providers),
+          email: () => opaque(v.id),
+          verify: () => account(target.origin, v.token),
+          list: () =>
+            human(v.user) &&
+            Array.isArray(v.rooms) &&
+            v.rooms.length <= 100 &&
+            v.rooms.every(
+              (r: Room) =>
+                r &&
+                opaque(r.id) &&
+                human(r.owner) &&
+                (r.inviteOpen === 0 || r.inviteOpen === 1) &&
+                ['direct', 'group', 'bot'].includes(r.kind) &&
+                typeof r.title === 'string' &&
+                r.title.length <= 64 &&
+                (r.preview == null || typeof r.preview === 'string'),
+            ),
+          read: () =>
+            typeof v.inviteOpen === 'boolean' &&
+            Array.isArray(v.messages) &&
+            v.messages.length <= 50 &&
+            v.messages.every(
+              (m: Message) =>
+                m &&
+                Number.isSafeInteger(m.seq) &&
+                (human(m.sender) || m.sender === 'bot') &&
+                typeof m.body === 'string' &&
+                m.body.length <= 3000 &&
+                Number.isSafeInteger(m.at),
+            ),
+          invite: () => opaque(v.invite),
+          create: () => opaque(v.room) && (data.kind === 'bot' ? validKey(v.key) : v.key === undefined),
+          rotate: () => validKey(v.key),
+          join: () => opaque(v.room) && v.key === undefined,
+          send: () => v.ok === true,
+          leave: () => v.ok === true,
+          logout: () => v.ok === true,
+        } as Record<string, () => unknown>
+      )[action]?.()
+    if (!valid) throw new Failure(502)
+    return v
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function validKey(value: unknown) {
+  return typeof value === 'string' && /^tb1_[\w-]{43}$/.test(value)
+}

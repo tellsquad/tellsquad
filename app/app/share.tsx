@@ -7,7 +7,7 @@ import { MAX_SEND_TEXT } from '../src/api'
 import { useApi } from '../src/auth'
 import { useLoad } from '../src/hooks'
 import { CODING_FILE_BYTES, isImageName, tooLargeMessage } from '../src/pickFile'
-import { clearShare, currentShare, deliverShare, dropShare, shareTargets, type ShareTarget } from '../src/share'
+import { clearShare, currentShare, currentShareEpoch, deliverShare, dropShare, shareTargets, type ShareTarget } from '../src/share'
 import { TYPE_COLORS, usePalette } from '../src/theme'
 import { setUpdateHold } from '../src/updateHold'
 import { BotAvatar, Banner, GroupAvatar, SmallButton } from '../src/ui'
@@ -25,6 +25,7 @@ export default function ShareScreen() {
   const api = useApi()
   const p = usePalette()
   const [share] = useState(currentShare)
+  const [epoch] = useState(currentShareEpoch)
   const sent = useRef(false)
   const [picked, setPicked] = useState<ShareTarget | null>(null)
   const [query, setQuery] = useState('')
@@ -64,7 +65,7 @@ export default function ShareScreen() {
   // A coding chat takes files up to 10 MB; a file from inside the app can be up to 100.
   const codingTooBig = picked?.kind === 'chat' && picked.bot.type === 'coding_workspace' ? files.filter((f) => (f.size ?? 0) > CODING_FILE_BYTES) : []
   const send = () => {
-    if (!picked || captionTooLong || codingTooBig.length) return
+    if (epoch !== currentShareEpoch() || !picked || captionTooLong || codingTooBig.length) return
     const text = message.trim()
     if (!files.length && !text) return
     deliverShare(`${picked.kind}:${picked.key}`, { files, text })

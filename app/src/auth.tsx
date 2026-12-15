@@ -12,7 +12,8 @@ import * as Linking from 'expo-linking'
 import * as Device from 'expo-device'
 import Constants, { ExecutionEnvironment } from 'expo-constants'
 import { ApiError, createApi, type Api } from './api'
-import { API_BASE_URL, IS_OFFICIAL_SERVER, serverTag } from './config'
+import { API_BASE_URL } from './config'
+import { TOKEN_KEY, PENDING_KEY, launchAttempt, saveLaunchSession, savePending, endLaunchSession } from './sessionBoundary'
 import { clearWallpaper } from './wallpaper'
 import { clearCache, enableCache } from './cache'
 import { clearDrafts } from './drafts'
@@ -28,12 +29,6 @@ import {
 import { t } from './i18n'
 import { APP_SCHEME, MOVED_TO_TELLSQUAD_KEY } from './appIdentity'
 
-// A sign-in belongs to the server that issued it: a phone build for another server keeps its
-// stored and pending sign-in under keys of its own. The official server keeps the old names, so
-// nobody is signed out. The Mac app needs no suffix: its data folder is already per server.
-const perServer = (key: string): string => (IS_OFFICIAL_SERVER || Platform.OS === 'web' ? key : `${key}.${serverTag()}`)
-const TOKEN_KEY = perServer('bot_inbox_token')
-
 type Status = 'loading' | 'signedOut' | 'signedIn'
 
 interface AuthContextValue {
@@ -44,7 +39,7 @@ interface AuthContextValue {
   /** Finish a sign-in from a deep link that reached the app outside the auth session (some Android browsers). */
   completeFromUrl: (url: string) => Promise<string | null>
   /** Tellsquad: sign in with the token of a hand-off from the old Bot Inbox app, once confirmed (app/handoff.tsx). */
-  adoptToken: (token: string) => Promise<void>
+  adoptToken: (token: string, epoch: number) => Promise<void>
   signOut: () => Promise<void>
   /** Headers for loading our own media (chat images); never send these to another host. */
   mediaHeaders: () => Record<string, string> | undefined
@@ -55,25 +50,12 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null)
 
 /** The sign-in in flight. Module scope so a deep link to /auth can finish it too; cleared on first use. */
-let pending: { verifier: string; state: string } | null = null
-/**
- * The same, on disk: Android may kill the app while the browser is open, and the
- * relaunched app must still be able to finish the sign-in the link comes back with.
- */
-const PENDING_KEY = perServer('botinbox.pendingSignIn')
+const attempt = launchAttempt
 /** The browser session and the /auth deep link can both deliver the same redirect: the second joins the first. */
 let completing: Promise<string | null> | null = null
 const PENDING_MAX_MS = 10 * 60_000
 
-async function savePending(p: { verifier: string; state: string } | null) {
-  try {
-    if (p) await SecureStore.setItemAsync(PENDING_KEY, JSON.stringify({ ...p, at: Date.now() }))
-    else await SecureStore.deleteItemAsync(PENDING_KEY)
-  } catch {
-    // Memory still holds it; disk is only the fallback.
-  }
-}
-
+// Keep a fallback on disk if Android kills the app while the browser is open.
 async function loadPending(): Promise<{ verifier: string; state: string } | null> {
   try {
     const raw = await SecureStore.getItemAsync(PENDING_KEY)
@@ -114,7 +96,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     resetChatSeen()
     resetAlertReads()
     setStatus('signedOut')
-    await SecureStore.deleteItemAsync(TOKEN_KEY).catch(() => undefined)
+    await endLaunchSession().catch(() => undefined)
   }, [])
 
   const api = useMemo(
@@ -145,8 +127,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async (url: string): Promise<string | null> => {
       // Already signed in: a late duplicate of the redirect that did it.
       if (tokenRef.current) return null
-      const p = pending ?? (await loadPending())
-      pending = null
+      const epoch = attempt.epoch
+      const p = attempt.pending ?? (await loadPending())
+      attempt.pending = null
       void savePending(null)
       // A link with no sign-in waiting for it (an old link, or an attempt from before a restart).
       if (!p) return t('auth.notFinished')
@@ -160,7 +143,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUpdateHold('sign-in', true)
       try {
         const { token } = await api.exchangeCode(r.code, p.verifier)
-        await SecureStore.setItemAsync(TOKEN_KEY, token)
+        await saveLaunchSession(token, epoch)
         tokenRef.current = token
         enableCache()
         setStatus('signedIn')
@@ -176,8 +159,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   )
 
   /** Sign in with a token obtained elsewhere (a hand-off the person confirmed, app/handoff.tsx). */
-  const adoptToken = useCallback(async (token: string) => {
-    await SecureStore.setItemAsync(TOKEN_KEY, token)
+  const adoptToken = useCallback(async (token: string, epoch: number) => {
+    await saveLaunchSession(token, epoch)
     tokenRef.current = token
     enableCache()
     setStatus('signedIn')
@@ -195,11 +178,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   )
 
   const signIn = useCallback(async (): Promise<string | null> => {
+    const epoch = attempt.epoch
     const verifier = randomString(64, VERIFIER_CHARSET, Crypto.getRandomBytes)
     const state = randomString(43, STATE_CHARSET, Crypto.getRandomBytes)
     const codeChallenge = await challengeFromVerifier(verifier, sha256Base64)
-    pending = { verifier, state }
-    await savePending(pending)
+    if (attempt.epoch !== epoch) return t('auth.notFinished')
+    attempt.pending = { verifier, state }
+    await savePending(attempt.pending)
+    if (attempt.epoch !== epoch) return t('auth.notFinished')
     const uri = redirectUri()
     const url = buildConnectUrl(API_BASE_URL, {
       redirectUri: uri,
@@ -214,7 +200,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         await Linking.openURL(url)
       } catch {
-        pending = null
+        attempt.pending = null
         void savePending(null)
         return t('auth.browserFailed')
       }
@@ -224,7 +210,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       result = await WebBrowser.openAuthSessionAsync(url, uri)
     } catch {
-      pending = null
+      attempt.pending = null
       void savePending(null)
       return t('auth.browserFailed')
     }

@@ -1,0 +1,65 @@
+import { createServer } from 'node:http'
+import { Readable } from 'node:stream'
+import { isIP } from 'node:net'
+import { isAbsolute } from 'node:path'
+import nodemailer from 'nodemailer'
+import { openInbox, path } from './core.ts'
+import { login, providers } from './social.ts'
+
+process.umask(0o077)
+const { PUBLIC_ORIGIN, DATABASE, SMTP_URL, SMTP_FROM, PORT = '8787' } = process.env
+if (
+  !PUBLIC_ORIGIN?.startsWith('https://') ||
+  new URL(PUBLIC_ORIGIN).origin !== PUBLIC_ORIGIN ||
+  !DATABASE ||
+  !isAbsolute(DATABASE) ||
+  !SMTP_URL ||
+  !SMTP_FROM
+) {
+  throw Error('Set PUBLIC_ORIGIN (HTTPS origin only), DATABASE (absolute path), SMTP_URL and SMTP_FROM')
+}
+const smtp = nodemailer.createTransport(SMTP_URL)
+const inbox = openInbox(
+  DATABASE,
+  async (to, code) => {
+    await smtp.sendMail({
+      from: SMTP_FROM,
+      to,
+      subject: 'Sign in to Tellsquad',
+      text:
+        code +
+        ' is your Tellsquad sign-in code for ' +
+        PUBLIC_ORIGIN +
+        '. It expires in 10 minutes. Never share it.',
+    })
+  },
+  providers(),
+)
+
+createServer({ requestTimeout: 15000 }, async (incoming, out) => {
+  try {
+    if (incoming.url.split('?')[0] !== path) {
+      out.writeHead(404).end()
+      return
+    }
+    const { method, headers } = incoming
+    // Only accept requests from the local reverse proxy. It must overwrite X-Real-IP.
+    const ip = headers['x-real-ip']
+    if (typeof ip !== 'string' || !isIP(ip)) {
+      out.writeHead(400).end()
+      return
+    }
+    const req = new Request(PUBLIC_ORIGIN + incoming.url, {
+      method,
+      headers,
+      ...(method === 'POST' ? { body: Readable.toWeb(incoming), duplex: 'half' } : {}),
+    })
+    const res =
+      method === 'GET' && inbox.limit('oauth:' + ip, 30)
+        ? await login(req, PUBLIC_ORIGIN + path, inbox.grant)
+        : await inbox.handle(req, ip)
+    out.writeHead(res.status, Object.fromEntries(res.headers)).end(Buffer.from(await res.arrayBuffer()))
+  } catch {
+    out.writeHead(500).end()
+  }
+}).listen(Number(PORT), '127.0.0.1')

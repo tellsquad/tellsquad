@@ -1,11 +1,12 @@
 import { rightClick } from '../src/rightClick'
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { ActivityIndicator, FlatList, Platform, Pressable, RefreshControl, StyleSheet, Text, ToastAndroid, View } from 'react-native'
 import { router, useLocalSearchParams } from 'expo-router'
 import * as WebBrowser from 'expo-web-browser'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useApi, useAuth } from '../src/auth'
-import { absoluteUrl, isOwnUrl } from '../src/api'
+import { isOwnUrl } from '../src/api'
+import { ChatFileTile, chatFileUrl, isLocalBotFile } from '../src/ChatFileTile'
 import { API_BASE_URL } from '../src/config'
 import { openDesktopDocument } from '../src/desktopDocument'
 import { DesktopSubShell } from '../src/DesktopShell'
@@ -13,7 +14,7 @@ import { useLoad, useNow } from '../src/hooks'
 import { ActionSheet } from '../src/ActionSheet'
 import { ImageViewer } from '../src/ImageViewer'
 import { PREVIEW_WIDTH } from '../src/chatUi'
-import { FILE_KINDS, fileBots, fileExt, fileKindOf, fileRows, fileTileColor, filterFiles, kindCounts, type FileKind } from '../src/chatFiles'
+import { FILE_KINDS, fileBots, fileKindOf, fileRows, filterFiles, kindCounts, type FileKind } from '../src/chatFiles'
 import { shortTime } from '../src/format'
 import { usePalette } from '../src/theme'
 import { Banner, EmptyState, FilterChip as Chip, FilterChipBar, ListSearch } from '../src/ui'
@@ -48,16 +49,25 @@ export default function ChatFilesScreen() {
   const shown = useMemo(() => filterFiles(files, { bot: activeBot, kind, query }), [files, activeBot, kind, query])
   const rows = useMemo(() => fileRows(shown, now), [shown, now])
 
+  // FlatList mounts rows well ahead of the viewport. Only fetch previews once seen.
+  const [seen, setSeen] = useState(() => new Set<string>())
+  const trackVisible = useCallback(({ viewableItems }: { viewableItems: Array<{ key: string }> }) => {
+    setSeen(prev => {
+      if (viewableItems.every(row => prev.has(row.key))) return prev
+      const next = new Set(prev)
+      for (const row of viewableItems) next.add(row.key)
+      return next
+    })
+  }, [])
+
   const open = async (f: ChatFile) => {
     setNotice(null)
     const picture = fileKindOf(f.name) === 'image'
-    const localBot = f.source === 'bot' && !/^https:\/\//i.test(f.value)
-    const url = localBot
-      ? `${API_BASE_URL}/api/mobile/chats/${encodeURIComponent(f.key)}/bot-file?path=${encodeURIComponent(f.value)}&m=${encodeURIComponent(f.messageId)}`
-      : absoluteUrl(API_BASE_URL, f.value)
+    const localBot = isLocalBotFile(f)
+    const url = chatFileUrl(f)
     if (picture) {
       if (!isOwnUrl(API_BASE_URL, url)) return openUrl(url, f.name)
-      return setViewing({ uri: url, headers: mediaHeaders(), preview: localBot ? url.replace('&m=', `&w=${PREVIEW_WIDTH}&m=`) : undefined, name: f.name })
+      return setViewing({ uri: url, headers: mediaHeaders(), preview: localBot ? chatFileUrl(f, PREVIEW_WIDTH) : undefined, name: f.name })
     }
     if (opening) return
     setOpening(f.id)
@@ -116,6 +126,8 @@ export default function ChatFilesScreen() {
     <View style={{ flex: 1, backgroundColor: p.bg }}>
       <FlatList
         data={rows}
+        windowSize={3}
+        onViewableItemsChanged={trackVisible}
         keyExtractor={(r) => r.id}
         ListHeaderComponent={header}
         contentContainerStyle={{ width: '100%', maxWidth: 760, alignSelf: 'center', paddingBottom: 24 }}
@@ -136,7 +148,7 @@ export default function ChatFilesScreen() {
           item.kind === 'section' ? (
             <Text style={[styles.section, { color: p.secondary }]}>{item.label}</Text>
           ) : (
-            <FileRowView file={item.file} now={now} opening={opening === item.file.id} onOpen={open} onOptions={setMenuFor} />
+            <FileRowView file={item.file} seen={seen.has(item.id)} now={now} opening={opening === item.file.id} onOpen={open} onOptions={setMenuFor} />
           )
         }
       />
@@ -166,10 +178,8 @@ function fileSub(f: ChatFile): string {
   return t('chatFiles.sub', { bot: f.botName, session: f.sessionTitle ?? t('chatFiles.earlierSession') })
 }
 
-function FileRowView({ file: f, now, opening, onOpen, onOptions }: { file: ChatFile; now: Date; opening: boolean; onOpen: (f: ChatFile) => void; onOptions: (f: ChatFile) => void }) {
+function FileRowView({ file: f, seen, now, opening, onOpen, onOptions }: { file: ChatFile; seen: boolean; now: Date; opening: boolean; onOpen: (f: ChatFile) => void; onOptions: (f: ChatFile) => void }) {
   const p = usePalette()
-  const ext = fileExt(f.name)
-  const picture = fileKindOf(f.name) === 'image'
   return (
     <Pressable
       onPress={() => onOpen(f)}
@@ -180,15 +190,7 @@ function FileRowView({ file: f, now, opening, onOpen, onOptions }: { file: ChatF
       accessibilityHint={t('chatFiles.rowHint')}
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.chip }]}
     >
-      <View style={[styles.tile, { backgroundColor: fileTileColor(f.name) }]}>
-        {picture ? (
-          <Ionicons name="image-outline" size={20} color="#ffffff" />
-        ) : (
-          <Text style={styles.tileText} numberOfLines={1}>
-            {(ext || '?').slice(0, 4).toUpperCase()}
-          </Text>
-        )}
-      </View>
+      <ChatFileTile file={f} seen={seen} />
       <View style={[styles.body, { borderBottomColor: p.border }]}>
         <View style={styles.top}>
           <Text style={[styles.name, { color: p.text }]} numberOfLines={1}>
@@ -214,8 +216,6 @@ const styles = StyleSheet.create({
   chips: { paddingHorizontal: 16, paddingVertical: 10 },
   section: { fontSize: 13, fontWeight: '600', paddingHorizontal: 16, paddingTop: 14, paddingBottom: 4, textTransform: 'uppercase', letterSpacing: 0.4 },
   row: { flexDirection: 'row', alignItems: 'center', paddingLeft: 16 },
-  tile: { width: 38, height: 38, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
-  tileText: { color: '#ffffff', fontSize: 10, fontWeight: '700' },
   body: { flex: 1, marginLeft: 12, paddingVertical: 11, paddingRight: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   name: { fontSize: 16, fontWeight: '600', flex: 1, marginRight: 8 },

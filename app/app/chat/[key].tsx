@@ -9,6 +9,7 @@ import { DesktopChatShell, useDesktopSplit } from '../../src/DesktopShell'
 import { errorMessage, useFocusPolling, useLoad, useNow } from '../../src/hooks'
 import { readCache, writeCache } from '../../src/cache'
 import { isSilentReply, statusWord } from '../../src/chatList'
+import { useChatTasks } from '../../src/ChatTasks'
 import { ChatSearch } from '../../src/ChatSearch'
 import { ConversationActions } from '../../src/ConversationActions'
 import { canExportMessage } from '../../src/conversationText'
@@ -908,6 +909,7 @@ export default function ChatScreen() {
   // Sends on their way are kept outside React state: this changes whenever one starts, lands or ends.
   const flightMark = [...outgoing.current].map(([id, o]) => (o.landed ? `${id}+` : id)).join(' ')
   const clock24 = use24HourClock()
+  const schedules = useChatTasks(key, session?.id)
   const messageList = useMemo(
     () => (
     <FlatList
@@ -926,7 +928,7 @@ export default function ChatScreen() {
       data={reversed}
       keyExtractor={(m) => m.id}
       contentContainerStyle={{ paddingHorizontal: 8, paddingTop: 8, paddingBottom: 14 }}
-      ListHeaderComponent={showTyping ? <View style={{ marginTop: 6 }}><Bubble mine={false} text="" typing /></View> : undefined}
+      ListHeaderComponent={<>{!earlier && schedules.card}{showTyping ? <View style={{ marginTop: 6 }}><Bubble mine={false} text="" typing /></View> : null}</>}
       renderItem={({ item, index }) => {
         const latest = replyLinks.latestFor.get(item.id)
         const excerpt = latest && showReplyExcerpt(item.content, replyViewport.visible.has(latest.id))
@@ -984,7 +986,7 @@ export default function ChatScreen() {
     />
     ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [reversed, replyLinks, replyViewport.visible, replyViewport.config, replyViewport.changed, now, highlight, queue, queuedLabel, showTyping, key, name, chattable, earlier, api, flightMark, clock24],
+    [schedules.card, reversed, replyLinks, replyViewport.visible, replyViewport.config, replyViewport.changed, now, highlight, queue, queuedLabel, showTyping, key, name, chattable, earlier, api, flightMark, clock24],
   )
   return (
     <DesktopChatShell kind="chats" activeId={key}>
@@ -1013,6 +1015,7 @@ export default function ChatScreen() {
         }
         right={
           <View style={styles.headerButtons}>
+            {!earlier && schedules.button}
             {(coding || session || type === 'hermes' || type === 'openclaw') && <>
               {/* Not while a message of yours is on its way or waiting to go. */}
               <Pressable
@@ -1172,7 +1175,7 @@ const starters = (coding: boolean) =>
 
 const styles = StyleSheet.create({
   headerButtons: { flexDirection: 'row', alignItems: 'center' },
-  sessionsButton: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  sessionsButton: { minWidth: 37, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   earlier: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 12, borderTopWidth: StyleSheet.hairlineWidth },
   power: {
     flexDirection: 'row',
