@@ -1,6 +1,14 @@
 import type { Messages } from './en'
 
 export const fr: Messages = {
+  'list.mute': "Couper les notifications",
+  'list.remove': "Supprimer de la liste",
+  'list.removeBody': "Seule la liste de cet appareil change. L’historique est conservé. Restaurez la discussion dans « Retirées » ou attendez un nouveau message.",
+  'list.removed': "Retirées",
+  'list.restore': "Restaurer",
+  'list.leave': "Supprimer et quitter",
+  'list.leaveBody': "Vous quitterez le groupe et ne verrez plus ses messages. Les autres membres conserveront l’historique.",
+  'list.deleteGroupBody': "Le groupe et ses messages seront définitivement supprimés pour tout le monde. Vos bots seront conservés.",
   'mcp.title': "Connecter un agent (MCP)",
   'mcp.choose': "Choisissez les discussions et les bots",
   'mcp.readHint': "L’agent peut lire les messages récents de ces discussions pendant 30 jours maximum. Déconnectez-le ici pour retirer son accès plus tôt.",

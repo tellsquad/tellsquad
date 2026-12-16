@@ -1,3 +1,6 @@
+import { ActionSheet } from './ActionSheet'
+import { pinAction, PinMark, pinsFirst, toggleKey } from './listActions'
+import { rightClick } from './rightClick'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ActivityIndicator,
@@ -372,6 +375,21 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
   const p = usePalette()
   const [agents, setAgents] = useState(false)
   const [listing, setListing] = useState<Listing>()
+  const [menu, setMenu] = useState<Room>()
+  const [confirmLeave, setConfirmLeave] = useState<Room>()
+  const [pins, setPins] = useState<{ key: string; ids: string[] }>()
+  const user = listing?.user
+  useEffect(() => {
+    if (!user) return
+    let live = true
+    async function load() {
+      const key = 'roomPins.' + await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, JSON.stringify([session.origin, user]))
+      const ids = JSON.parse(await Store.getItemAsync(key) ?? '[]')
+      if (live) setPins({ key, ids: Array.isArray(ids) ? ids : [] })
+    }
+    void load().catch(() => { if (live) setError(t('chats.pinFailed')) })
+    return () => { live = false }
+  }, [session.origin, user])
   const [room, setRoom] = useState<Room>()
   const [mode, setMode] = useState<Room['kind'] | 'join'>()
   const [draft, setDraft] = useState('')
@@ -494,6 +512,20 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
         else if (mode !== 'join') reveal((await request(session, 'invite', { room: selected.id })).invite)
       }
     })
+  const leave = (id: string) => run(async () => {
+    await request(session, 'leave', { room: id })
+    reset()
+    setListing(undefined)
+  })
+  const togglePin = (id: string) => run(async () => {
+    if (!pins || !listing) return setError(t('chats.pinFailed'))
+    const current = new Set(listing.rooms.map(r => r.id))
+    const ids = toggleKey(pins.ids, id).filter(key => current.has(key))
+    try {
+      await Store.setItemAsync(pins.key, JSON.stringify(ids))
+      setPins({ ...pins, ids })
+    } catch { setError(t('chats.pinFailed')) }
+  })
   const back = room || mode ? reset : signOut
   return (
     <Page
@@ -526,11 +558,13 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
             {listing?.rooms.length === 0 && (
               <Text style={{ color: p.secondary, marginTop: 18 }}>{t('access.empty')}</Text>
             )}
-            {listing?.rooms.map((r) => (
+            {pinsFirst(listing?.rooms ?? [], r => !!pins?.ids.includes(r.id)).map((r) => (
               <Pressable
                 key={r.id}
                 accessibilityRole="button"
                 disabled={busy}
+                accessibilityHint={t('chats.longPress')}
+                onLongPress={() => setMenu(r)} {...rightClick(() => setMenu(r))}
                 onPress={() => open(r)}
                 style={[s.row, { borderColor: p.border }]}
               >
@@ -555,9 +589,22 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
                     {r.preview || options[r.kind]}
                   </Text>
                 </View>
+                {pins?.ids.includes(r.id) && <PinMark />}
               </Pressable>
             ))}
           </ScrollView>
+          <ActionSheet visible={!!menu} title={menu?.title} cancel onClose={() => setMenu(undefined)}
+            options={menu ? [
+              pinAction(!!pins?.ids.includes(menu.id), () => void togglePin(menu.id)),
+              { label: t('list.leave'), icon: 'trash-outline', danger: true, onPress: () => setConfirmLeave(menu) },
+            ] : []}
+          />
+          <ActionSheet visible={!!confirmLeave} title={confirmLeave?.title} subtitle={t('access.leaveHint')} subtitleLines={0}
+            cancel onClose={() => setConfirmLeave(undefined)}
+            options={confirmLeave ? [
+              { label: t('list.leave'), icon: 'exit-outline', danger: true, onPress: () => void leave(confirmLeave.id) },
+            ] : []}
+          />
           {agents && listing && <AgentConnections source={{ session, rooms: listing.rooms }} close={() => setAgents(false)} />}
           <Button label={t('settings.signOut')} onPress={signOut} disabled={busy} />
         </>
@@ -582,13 +629,7 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
               <Button
                 label={t('access.leave')}
                 disabled={busy}
-                onPress={() =>
-                  run(async () => {
-                    await request(session, 'leave', { room: room.id })
-                    reset()
-                    setListing(undefined)
-                  })
-                }
+                onPress={() => void leave(room.id)}
               />
               <Button label={t('common.cancel')} onPress={() => setLeaving(false)} />
             </View>

@@ -1,3 +1,7 @@
+import { PinMark, pinsFirst } from './listActions'
+import { useChatMenu, useGroupMenu } from './useListMenus'
+import { isRemoved, useRemovedChats, withInstanceMutes } from './listPreferences'
+import { rightClick } from './rightClick'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native'
 import { router } from 'expo-router'
@@ -127,27 +131,37 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
   const shown = kind === 'chats' ? botsLoad : groupsLoad
   const stale = shown.data !== null && (shown.stale || shown.error !== null)
 
+  const removed = useRemovedChats()
   const pins = useMemo(() => botsLoad.data?.pins ?? [], [botsLoad.data])
-  const bots = useMemo(() => pinnedFirst(withAlertReads(botsLoad.data?.bots ?? [], alertReads), pins), [botsLoad.data, pins, alertReads])
+  const bots = useMemo(() => pinnedFirst(withAlertReads(withInstanceMutes(botsLoad.data?.bots ?? []), alertReads), pins).filter(b => !isRemoved(removed, b.key, b.lastMessage?.at)), [botsLoad.data, pins, alertReads, removed])
   const savedBots = useMemo(() => savedLoad.data?.fileBots ?? [], [savedLoad.data])
-  const friends = useMemo(() => (friendsLoad.data?.friends ?? []).filter((f) => !f.former), [friendsLoad.data])
+  const friends = useMemo(() => (friendsLoad.data?.friends ?? []).filter((f) => !f.former && !isRemoved(removed, 'friend:' + f.userId, f.lastMessage?.at)), [friendsLoad.data, removed])
   const groups = useMemo(() => groupsLoad.data?.groups ?? [], [groupsLoad.data])
   const unreadGrp = useMemo(() => unreadGroups(groups, groupSeen), [groups, groupSeen])
 
+  const chatMenu = useChatMenu(botsLoad, savedLoad, now, id => {
+    if (activeId === id || friends.some(f => f.groupId === activeId && 'friend:' + f.userId === id)) router.dismissTo('/')
+  })
+  const groupMenu = useGroupMenu(groupsLoad, unreadGrp, id => {
+    if (activeId === id) router.dismissTo('/groups')
+  })
+  const localPins = chatMenu.local.pins
+  const groupPins = groupMenu.pins
   const query = q.trim().toLowerCase()
   const chatRows = useMemo(() => {
     const matchingBots = bots.filter((b) => !query || b.name.toLowerCase().includes(query) || (b.lastMessage?.text ?? '').toLowerCase().includes(query))
     const matchingSaved = savedBots.filter((fb) => !query || fb.name.toLowerCase().includes(query) || (fb.last?.text ?? '').toLowerCase().includes(query))
     const matchingFriends = friends.filter((f) => !query || (f.nickname ?? f.name).toLowerCase().includes(query) || f.handle.includes(query) || (f.lastMessage?.text ?? '').toLowerCase().includes(query))
-    return withSavedChats(matchingBots, pins, matchingSaved, matchingFriends)
-  }, [bots, pins, savedBots, friends, query])
+    return pinsFirst(withSavedChats(matchingBots, pins, matchingSaved, matchingFriends),
+      row => (row.kind === 'bot' ? pins : localPins).includes(chatRowKey(row)))
+  }, [bots, pins, savedBots, friends, query, localPins])
   const totalChats = useMemo(
     () => withSavedChats(bots, pins, savedBots, friends).length,
     [bots, pins, savedBots, friends],
   )
   const filteredGroups = useMemo(
-    () => groups.filter((g) => !query || g.name.toLowerCase().includes(query) || (g.lastMessage?.text ?? '').toLowerCase().includes(query)),
-    [groups, query],
+    () => pinsFirst(groups.filter((g) => !query || g.name.toLowerCase().includes(query) || (g.lastMessage?.text ?? '').toLowerCase().includes(query)), g => groupPins.includes(g.id)),
+    [groups, query, groupPins],
   )
 
   return (
@@ -169,6 +183,8 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingVertical: 6, paddingHorizontal: 8 }}>
         {kind === 'chats' ? (
           chatRows.map((row) => {
+            const onOptions = () => chatMenu.setMenuFor(row)
+            const pinned = (row.kind === 'bot' ? pins : localPins).includes(chatRowKey(row))
             if (row.kind === 'bot') {
               const bot = row.bot
               const selected = bot.key === activeId
@@ -184,6 +200,7 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
               return (
                 <Pressable
                   key={chatRowKey(row)}
+                  onLongPress={onOptions} {...rightClick(onOptions)}
                   onPress={() => openBot(bot)}
                   accessibilityRole="button"
                   style={({ pressed }) => [
@@ -197,6 +214,7 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
                   <View style={styles.miniBody}>
                     <View style={styles.miniTop}>
                       <Text style={[styles.miniName, { color: selected ? p.onChipActive : p.text }]} numberOfLines={1}>{bot.name}</Text>
+                      {pinned && <PinMark />}
                       <Text style={{ color: selected ? p.onChipActive : p.secondary, fontSize: 11 }}>{shortTime(bot.lastMessage?.at, now)}</Text>
                     </View>
                     <View style={styles.miniTop}>
@@ -216,6 +234,7 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
               return (
                 <Pressable
                   key={chatRowKey(row)}
+                  onLongPress={onOptions} {...rightClick(onOptions)}
                   onPress={() => router.push({ pathname: '/files/[id]', params: { id: fb.id, name: fb.name } })}
                   accessibilityRole="button"
                   style={({ pressed }) => [
@@ -227,6 +246,7 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
                   <View style={styles.miniBody}>
                     <View style={styles.miniTop}>
                       <Text style={[styles.miniName, { color: selected ? p.onChipActive : p.text }]} numberOfLines={1}>{fb.name}</Text>
+                      {pinned && <PinMark />}
                       <Text style={{ color: selected ? p.onChipActive : p.secondary, fontSize: 11 }}>{shortTime(fb.last?.at ?? fb.createdAt, now)}</Text>
                     </View>
                     <View style={styles.miniTop}>
@@ -246,6 +266,7 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
             return (
               <Pressable
                 key={chatRowKey(row)}
+                onLongPress={onOptions} {...rightClick(onOptions)}
                 onPress={() => f.groupId && router.push({ pathname: '/group/[id]', params: { id: f.groupId, fId: f.userId, fName: f.name, fHandle: f.handle } })}
                 accessibilityRole="button"
                 style={({ pressed }) => [
@@ -257,6 +278,7 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
                 <View style={styles.miniBody}>
                   <View style={styles.miniTop}>
                     <Text style={[styles.miniName, { color: selected ? p.onChipActive : p.text }]} numberOfLines={1}>{name}</Text>
+                    {pinned && <PinMark />}
                     <Text style={{ color: selected ? p.onChipActive : p.secondary, fontSize: 11 }}>{shortTime(f.lastMessage?.at, now)}</Text>
                   </View>
                   <View style={styles.miniTop}>
@@ -271,6 +293,8 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
           })
         ) : (
           filteredGroups.map((g) => {
+            const onOptions = () => groupMenu.setMenu(g)
+            const pinned = groupPins.includes(g.id)
             const selected = g.id === activeId
             const unread = unreadGrp.has(g.id)
             const prev = g.running
@@ -281,6 +305,7 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
             return (
               <Pressable
                 key={g.id}
+                onLongPress={onOptions} {...rightClick(onOptions)}
                 onPress={() => router.replace({ pathname: '/group/[id]', params: { id: g.id } })}
                 accessibilityRole="button"
                 style={({ pressed }) => [
@@ -294,6 +319,7 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
                 <View style={styles.miniBody}>
                   <View style={styles.miniTop}>
                     <Text style={[styles.miniName, { color: selected ? p.onChipActive : p.text }]} numberOfLines={1}>{g.name}</Text>
+                    {pinned && <PinMark />}
                     <Text style={{ color: selected ? p.onChipActive : p.secondary, fontSize: 11 }}>{shortTime(g.lastMessage?.at, now)}</Text>
                   </View>
                   <View style={styles.miniTop}>
@@ -308,6 +334,7 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
           })
         )}
       </ScrollView>
+      {kind === 'chats' ? chatMenu.sheet : groupMenu.sheet}
     </View>
   )
 }

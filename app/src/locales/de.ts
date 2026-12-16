@@ -1,6 +1,14 @@
 import type { Messages } from './en'
 
 export const de: Messages = {
+  'list.mute': "Benachrichtigungen stummschalten",
+  'list.remove': "Aus Liste löschen",
+  'list.removeBody': "Der Chat verschwindet nur auf diesem Gerät aus der Liste. Der Verlauf bleibt erhalten. Unter „Entfernt“ oder bei einer neuen Nachricht erscheint er wieder.",
+  'list.removed': "Entfernt",
+  'list.restore': "Wiederherstellen",
+  'list.leave': "Löschen und verlassen",
+  'list.leaveBody': "Du verlässt die Gruppe und siehst ihre Nachrichten nicht mehr. Andere Mitglieder behalten den Verlauf.",
+  'list.deleteGroupBody': "Die Gruppe und alle Nachrichten werden für alle dauerhaft gelöscht. Deine Bots bleiben erhalten.",
   'mcp.title': "Agent verbinden (MCP)",
   'mcp.choose': "Chats und Bots auswählen",
   'mcp.readHint': "Der Agent kann bis zu 30 Tage lang aktuelle Nachrichten dieser Chats lesen. Trenne die Verbindung hier, um den Zugriff früher zu beenden.",

@@ -1,6 +1,14 @@
 import type { Messages } from './en'
 
 export const zhHans: Messages = {
+  'list.mute': "消息免打扰",
+  'list.remove': "从列表删除",
+  'list.removeBody': "仅从本机列表删除，保留聊天记录。可在“已移除”中恢复，收到新消息时也会自动恢复。",
+  'list.removed': "已移除",
+  'list.restore': "恢复",
+  'list.leave': "删除并退出",
+  'list.leaveBody': "退出后你将无法再查看群消息，其他成员仍可查看聊天记录。",
+  'list.deleteGroupBody': "所有成员的群组和聊天记录都将永久删除，机器人会保留。",
   'mcp.title': "连接智能体 (MCP)",
   'mcp.choose': "选择聊天和机器人",
   'mcp.readHint': "智能体可以读取所选聊天的近期消息，最长 30 天。你可以在此断开连接，提前撤销授权。",

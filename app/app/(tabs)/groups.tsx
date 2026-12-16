@@ -1,3 +1,6 @@
+import { useGroupMenu } from '../../src/useListMenus'
+import { PinMark, pinsFirst } from '../../src/listActions'
+import { rightClick } from '../../src/rightClick'
 import { setTabBadge } from '../../src/tabBadges'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native'
@@ -21,7 +24,8 @@ export default function Groups() {
   const now = useNow()
   const desktopRail = useDesktopRail()
   const stamp = useRef(stamper<Awaited<ReturnType<typeof api.groups>>>()).current
-  const { data, error, stale, refreshing, reload } = useLoad(async () => stamp(await api.groups()), { cacheKey: 'groups', pollMs: 8_000 })
+  const groupsLoad = useLoad(async () => stamp(await api.groups()), { cacheKey: 'groups', pollMs: 8_000 })
+  const { data, error, stale, refreshing, reload } = groupsLoad
   const groups = useMemo(() => data?.groups ?? [], [data])
   const [query, setQuery] = useState('')
   // 'all', 'unread', 'replying', or a bot's key: the groups that bot is in.
@@ -31,6 +35,7 @@ export default function Groups() {
     if (data) baselineGroups(data.groups ?? [])
   }, [data])
   const unread = useMemo(() => unreadGroups(groups, seen), [groups, seen])
+  const { setMenu, pins, sheet } = useGroupMenu(groupsLoad, unread)
   // The tab's number follows this list at once.
   useEffect(() => {
     if (data) setTabBadge('groups', unread.size, data.at ?? 0)
@@ -52,7 +57,7 @@ export default function Groups() {
   const filter = picked === 'all' || picked === 'unread' || picked === 'replying' || bots.some((b) => b.key === picked) ? picked : 'all'
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return groups.filter((g) => {
+    return pinsFirst(groups.filter((g) => {
       if (filter === 'unread' && !unread.has(g.id)) return false
       if (filter === 'replying' && !g.running) return false
       if (filter !== 'all' && filter !== 'unread' && filter !== 'replying' && !g.members.some((m) => m.key === filter)) return false
@@ -64,8 +69,8 @@ export default function Groups() {
       )
         return false
       return true
-    })
-  }, [groups, query, filter, unread])
+    }), g => pins.includes(g.id))
+  }, [groups, query, filter, unread, pins])
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: p.bg, overflow: 'hidden' }} edges={['top']}>
@@ -111,13 +116,14 @@ export default function Groups() {
           ) : undefined
         }
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={reload} />}
-        renderItem={({ item }) => <GroupRow group={item} now={now} unread={unread.has(item.id)} />}
+        renderItem={({ item }) => <GroupRow group={item} pinned={pins.includes(item.id)} onOptions={() => setMenu(item)} now={now} unread={unread.has(item.id)} />}
       />
+      {sheet}
     </SafeAreaView>
   )
 }
 
-function GroupRow({ group, now, unread }: { group: GroupListItem; now: Date; unread: boolean }) {
+function GroupRow({ group, now, unread, pinned, onOptions }: { pinned: boolean; onOptions: () => void; group: GroupListItem; now: Date; unread: boolean }) {
   const p = usePalette()
   const line = group.running
     ? t('groups.typing', { name: group.speaking ?? group.frontDoor ?? t('groups.aBot') })
@@ -127,6 +133,8 @@ function GroupRow({ group, now, unread }: { group: GroupListItem; now: Date; unr
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityHint={t('chats.longPress')}
+      onLongPress={onOptions} {...rightClick(onOptions)}
       onPress={() => router.push({ pathname: '/group/[id]', params: { id: group.id } })}
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.chip }]}
     >
@@ -138,6 +146,7 @@ function GroupRow({ group, now, unread }: { group: GroupListItem; now: Date; unr
           <Text style={[styles.name, { color: p.text }, unread && { fontWeight: '700' }]} numberOfLines={1}>
             {group.name}
           </Text>
+          {pinned && <PinMark />}
           <Text style={{ color: unread ? p.primary : p.secondary, fontSize: 13 }}>{shortTime(group.lastMessage?.at, now)}</Text>
         </View>
         <View style={styles.bottom}>

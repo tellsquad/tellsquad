@@ -1,3 +1,4 @@
+import { resetListPreferences } from './listPreferences'
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Platform } from 'react-native'
 import * as SecureStore from './secureStore'
@@ -92,6 +93,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     clearWallpaper()
     clearMedia()
     resetGroupSeen()
+    resetListPreferences()
     resetTabBadges()
     resetChatSeen()
     resetAlertReads()

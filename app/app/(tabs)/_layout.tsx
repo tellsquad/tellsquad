@@ -1,3 +1,4 @@
+import { isRemoved, useRemovedChats, withInstanceMutes } from '../../src/listPreferences'
 import { useEffect, useRef, useState } from 'react'
 import { Platform, StyleSheet, useWindowDimensions } from 'react-native'
 import { Tabs } from 'expo-router'
@@ -36,18 +37,19 @@ export default function TabsLayout() {
   const bots = useLoad(async () => ({ at: Date.now(), ...(await api.bots(true)) }), { pollMs: 20_000 })
   const groups = useLoad(async () => ({ at: Date.now(), ...(await api.groups(true)) }), { pollMs: 20_000 })
   const seen = useGroupSeen()
+  const removed = useRemovedChats()
   const chatSeen = useChatSeen()
   const alertReads = useAlertReads()
   const refreshBots = useRef(bots.refresh)
   refreshBots.current = bots.refresh
   useEffect(() => onAlertsReadConfirmed((landed) => void refreshBots.current().then((ok) => ok && landed())), [])
   const friends = useFriends(30_000)
-  const friendsUnread = (friends.data?.friends ?? []).filter((f) => isUnreadFriend(f, seen)).length
+  const friendsUnread = (friends.data?.friends ?? []).filter((f) => !isRemoved(removed, 'friend:' + f.userId, f.lastMessage?.at) && isUnreadFriend(f, seen)).length
   useEffect(() => {
     if (!bots.data) return
     baselineChats(bots.data.bots.map((bot) => ({ id: bot.key, lastMessage: bot.lastMessage })))
-    setTabBadge('chats', unreadChatCount(withAlertReads(bots.data.bots, alertReads), new Date(), chatSeen) + friendsUnread, bots.data.at)
-  }, [bots.data, chatSeen, friendsUnread, alertReads])
+    setTabBadge('chats', unreadChatCount(withAlertReads(withInstanceMutes(bots.data.bots), alertReads).filter(b => !isRemoved(removed, b.key, b.lastMessage?.at)), new Date(), chatSeen) + friendsUnread, bots.data.at)
+  }, [bots.data, chatSeen, friendsUnread, alertReads, removed])
   useEffect(() => {
     if (!groups.data) return
     baselineGroups(groups.data.groups ?? [])

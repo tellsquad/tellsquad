@@ -1,6 +1,14 @@
 import type { Messages } from './en'
 
 export const es: Messages = {
+  'list.mute': "Silenciar notificaciones",
+  'list.remove': "Eliminar de la lista",
+  'list.removeBody': "Solo se quita de la lista de este dispositivo. El historial se conserva. Recupera el chat en «Eliminados» o al recibir un mensaje nuevo.",
+  'list.removed': "Eliminados",
+  'list.restore': "Restaurar",
+  'list.leave': "Eliminar y salir",
+  'list.leaveBody': "Saldrás del grupo y dejarás de ver sus mensajes. Los demás miembros conservarán el historial.",
+  'list.deleteGroupBody': "El grupo y sus mensajes se eliminarán para siempre para todos. Tus bots se conservarán.",
   'mcp.title': "Conectar un agente (MCP)",
   'mcp.choose': "Elige chats y bots",
   'mcp.readHint': "El agente puede leer los mensajes recientes de estos chats hasta 30 días. Desconéctalo aquí para retirar el acceso antes.",

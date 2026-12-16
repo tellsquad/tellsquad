@@ -7,6 +7,14 @@
  * tn(key, n) picks the variant for n and fills `{count}`.
  */
 export const en = {
+  'list.mute': "Mute notifications",
+  'list.remove': "Delete from list",
+  'list.removeBody': "This only removes the chat from this device’s list. History is kept. Restore it under Removed or wait for a new message.",
+  'list.removed': "Removed",
+  'list.restore': "Restore",
+  'list.leave': "Delete and leave",
+  'list.leaveBody': "You’ll leave the group and stop seeing its messages. Other members keep their history.",
+  'list.deleteGroupBody': "This permanently deletes the group and its messages for everyone. Your bots are kept.",
   'mcp.title': "Connect an agent (MCP)",
   'mcp.choose': "Choose chats and bots",
   'mcp.readHint': "The agent can read recent messages in selected chats for up to 30 days. Disconnect it here to end access sooner.",

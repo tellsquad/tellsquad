@@ -1,3 +1,4 @@
+import { isRemoved, useRemovedChats, withInstanceMutes } from './listPreferences'
 import { useEffect, useState } from 'react'
 import { router } from 'expo-router'
 import { useAuth } from './auth'
@@ -23,6 +24,7 @@ const shell = (): DesktopShell | null => (globalThis as { botInboxDesktop?: Desk
 /** Bot Inbox for Mac: Mac notifications and the Dock number, while the app is open. */
 export function DesktopNotifier(): null {
   const { status, api } = useAuth()
+  const removed = useRemovedChats()
   const chatSeen = useChatSeen()
   const groupSeen = useGroupSeen()
   const alertReads = useAlertReads()
@@ -34,10 +36,10 @@ export function DesktopNotifier(): null {
   }, [status, waiting])
   useEffect(() => {
     if (status !== 'signedIn' || !snapshot || snapshot.api !== api) return
-    const friendsUnread = snapshot.friends.filter((f) => isUnreadFriend(f, groupSeen)).length
-    setTabBadge('chats', unreadChatCount(withAlertReads(snapshot.bots, alertReads), new Date(), chatSeen) + friendsUnread, snapshot.at)
+    const friendsUnread = snapshot.friends.filter((f) => !isRemoved(removed, 'friend:' + f.userId, f.lastMessage?.at) && isUnreadFriend(f, groupSeen)).length
+    setTabBadge('chats', unreadChatCount(withAlertReads(snapshot.bots, alertReads).filter(b => !isRemoved(removed, b.key, b.lastMessage?.at)), new Date(), chatSeen) + friendsUnread, snapshot.at)
     setTabBadge('groups', unreadGroups(snapshot.groups, groupSeen).size, snapshot.at)
-  }, [status, api, snapshot, chatSeen, groupSeen, alertReads])
+  }, [status, api, snapshot, chatSeen, groupSeen, alertReads, removed])
   useEffect(() => {
     if (status !== 'signedIn') {
       setSnapshot(null)
@@ -60,13 +62,14 @@ export function DesktopNotifier(): null {
         ])
         if (!alive) return false
         const now = new Date()
-        const r = desktopNotices(seen, b.bots, g.groups, now)
+        const bots = withInstanceMutes(b.bots)
+        const r = desktopNotices(seen, bots, g.groups, now)
         seen = r.seen
         // The tab bar refreshes its own numbers only while a tab is on screen; keep them fresh inside a chat too.
         baselineChats(b.bots.map((bot) => ({ id: bot.key, lastMessage: bot.lastMessage })))
         // Same rule as the tab bar: groups not opened here yet start as read.
         baselineGroups(g.groups)
-        setSnapshot({ api, at: startedAt, bots: b.bots, groups: g.groups, friends: f.friends })
+        setSnapshot({ api, at: startedAt, bots, groups: g.groups, friends: f.friends })
         if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return true
         for (const n of r.notices) {
           // Already reading that conversation in a focused window: nothing to announce.
