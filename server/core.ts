@@ -379,5 +379,5 @@ export function openInbox(
       expectedOrigin,
     )
   }
-  return { handle, handleMcp, grant, limit, close: () => db.close() }
+  return { handle, handleMcp, agents, grant, limit, close: () => db.close() }
 }

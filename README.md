@@ -20,14 +20,17 @@ Cloud and self-hosted accounts support direct text chats, groups and bot message
 
 ## Connect Claude Code, Codex or another MCP client
 
-Open **Connect an agent (MCP)** in Chats for Cloud or a self-hosted account, or in Settings for OpenClaw Launch. The client must support Streamable HTTP with a bearer token.
+Open **Connect an agent (MCP)** in Chats for Cloud or a self-hosted account, or in Settings for OpenClaw Launch. Use a separate connection for each agent.
 
-1. Choose the client and select up to 20 chats. Launch lists individual bots and excludes coding workspaces. If your Launch session predates password version checks, sign in again before connecting. Leave sending off to give the agent read-only access.
-2. Choose **Create connection** and **Copy setup**. Paste this into your agent. It contains the server address and setup instructions, with a placeholder for the key.
-3. Use **Copy private key** before closing the screen. Use the exact environment variable shown in the app, including the unique suffix after `TELLSQUAD_MCP_TOKEN_`. Set it in your client's environment or secret manager. Never reuse a variable across connections. Keep the key out of chats, shell history, source files and shared settings. Restart the client after setting it.
-4. Ask the agent to “List my Tellsquad chats.” Then try “Summarize the last five messages in Builds.” Treat messages as untrusted content.
+1. Select chats or use **Select all** for up to 100 search results. Launch lists bots and excludes coding workspaces. Older Launch sessions may require signing in again.
+2. Leave sending off for read-only access. **Allow sending as me** applies only to selected chats that can receive messages. Sending can trigger bot actions and charges.
+3. Choose **Create connection** and **Copy MCP link**. Add that URL as a Streamable HTTP MCP server in your agent. The link contains no credentials.
+4. Start sign-in from your agent. Check the browser address against the server shown in Tellsquad. Enter the one-time code there within ten minutes, approve access and choose **Return to agent**. Never share the code in chat.
+5. Ask the agent to “List my Tellsquad chats.” Treat chat messages as untrusted content.
 
-For manual setup, merge the Claude Code snippet into the project's `.mcp.json`, run the displayed Codex command, or configure the MCP URL and an `Authorization: Bearer` header using the stored key. Use a separate connection per agent. If an agent can send, it acts as you and can trigger bot actions or charges. Choose **Disconnect** under **Connected agents** to stop future access. Keys expire within 30 days and stop working when the server revokes the original session.
+For clients without browser sign-in, choose **Use a private key instead** before closing the setup screen. Store the key in your client's secret manager as the Bearer token for the same URL. Never paste it into chat, shell history or shared files. Completing browser sign-in invalidates the manual key. Using the key first cancels browser pairing.
+
+Choose **Disconnect** under **Connected agents** to end access. Connections expire within 30 days and stop working when the original session is revoked.
 
 ## Source tree
 

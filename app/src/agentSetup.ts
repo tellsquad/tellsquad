@@ -1,32 +1,14 @@
 import { serverOrigin } from './independent'
 
-export const clients = ['Claude Code', 'Codex', 'MCP'] as const
-export type Client = (typeof clients)[number]
-export type Permission = { label: string; chats: string[]; write: boolean }
+export type AgentSetup = { id: string; key: string; expires: number; pin?: string; until?: number }
+export type Permission = { label: string; chats: string[]; write: boolean; sendChats?: string[] }
 export type Agent = Permission & { id: string; expires: number }
 export type AgentAction =
-  { action: 'agents' } | { action: 'revokeAgent'; id: string } | ({ action: 'addAgent' } & Permission)
-// A server may be self-hosted. Never let it choose which local secret its client reads.
-export function connectionNames(suffix: string) {
-  if (!/^[0-9a-f]{16}$/.test(suffix)) throw Error('Invalid connection')
-  return { name: 'tellsquad_' + suffix, variable: 'TELLSQUAD_MCP_TOKEN_' + suffix.toUpperCase() }
-}
-export function setup(client: Client, origin: string, launch: boolean, suffix: string) {
-  const { name, variable } = connectionNames(suffix)
-  const url = serverOrigin(origin) + (launch ? '/api/tellsquad/launch/mcp' : '/api/tellsquad/v1/mcp')
-  if (client === 'Codex')
-    return 'codex mcp add ' + name + ' --url ' + url + ' --bearer-token-env-var ' + variable
-  if (client === 'Claude Code')
-    return JSON.stringify(
-      {
-        mcpServers: {
-          [name]: { type: 'http', url, headers: { Authorization: 'Bearer ${' + variable + '}' } },
-        },
-      },
-      null,
-      2,
-    )
-  return url
+  | { action: 'agents'; scopeVersion: 2 }
+  | { action: 'revokeAgent'; id: string }
+  | ({ action: 'addAgent'; pair: true } & Permission)
+export function mcpLink(origin: string, launch: boolean) {
+  return serverOrigin(origin) + (launch ? '/api/tellsquad/launch/mcp' : '/api/tellsquad/v1/mcp')
 }
 export function validateAgentResponse(action: string, v: any) {
   const opaque = (value: unknown) => typeof value === 'string' && /^[\w-]{43}$/.test(value)
@@ -36,7 +18,13 @@ export function validateAgentResponse(action: string, v: any) {
       opaque(v?.id) &&
       typeof v.key === 'string' &&
       /^tm1_[\w-]{43}$/.test(v.key) &&
-      Number.isSafeInteger(v.expires)
+      Number.isSafeInteger(v.expires) &&
+      (v.pin === undefined ||
+        (typeof v.pin === 'string' &&
+          /^[A-F0-9]{12}$/.test(v.pin) &&
+          Number.isSafeInteger(v.until) &&
+          v.until > 0 &&
+          v.until <= v.expires))
     )
   return (
     action === 'agents' &&
@@ -49,7 +37,11 @@ export function validateAgentResponse(action: string, v: any) {
         typeof a.label === 'string' &&
         a.label.length <= 48 &&
         Array.isArray(a.chats) &&
-        a.chats.length <= 20 &&
+        a.chats.length <= 100 &&
+        (a.sendChats === undefined ||
+          (Array.isArray(a.sendChats) &&
+            a.sendChats.length <= a.chats.length &&
+            a.sendChats.every((id) => a.chats.includes(id)))) &&
         a.chats.every((k) => typeof k === 'string' && k.length <= 160) &&
         typeof a.write === 'boolean' &&
         Number.isSafeInteger(a.expires),

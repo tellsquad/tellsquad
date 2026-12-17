@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native'
 import * as Clipboard from 'expo-clipboard'
 import { AgentConnections } from '../src/AgentConnections'
-import { setup, validateAgentResponse } from '../src/agentSetup'
+import { mcpLink, validateAgentResponse } from '../src/agentSetup'
 import type { Api } from '../src/api'
 
 jest.mock('../src/config', () => ({ API_BASE_URL: 'https://openclawlaunch.com' }))
@@ -9,7 +9,6 @@ jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({
 jest.mock('../src/theme', () => ({ usePalette: () => ({}) }))
 jest.mock('../src/i18n', () => ({ t: (key: string) => key }))
 jest.mock('@expo/vector-icons/Ionicons', () => () => null)
-jest.mock('expo-crypto', () => ({ getRandomBytes: () => new Uint8Array(8).fill(170) }))
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn(async () => true) }))
 const key = 'tm1_' + 'z'.repeat(43)
 const id = 'a'.repeat(43)
@@ -24,31 +23,25 @@ const open = (agentAccess: jest.Mock) => {
   return render(<AgentConnections source={{ api }} close={jest.fn()} />)
 }
 
-it('generates safe client settings for the selected server', () => {
-  const suffix = 'f000000000000001'
+it('copies only a validated server URL and accepts legacy and pairing responses', () => {
   const host = 'https://chat.example.org'
-  const url = host + '/api/tellsquad/v1/mcp'
-  expect(JSON.parse(setup('Claude Code', host, false, suffix)).mcpServers.tellsquad_f000000000000001).toEqual(
-    {
-      type: 'http',
-      url,
-      headers: { Authorization: 'Bearer ${TELLSQUAD_MCP_TOKEN_F000000000000001}' },
-    },
-  )
-  expect(setup('Codex', host, false, suffix)).toBe(
-    'codex mcp add tellsquad_f000000000000001 --url ' +
-      url +
-      ' --bearer-token-env-var TELLSQUAD_MCP_TOKEN_F000000000000001',
-  )
-  expect(setup('MCP', host, false, suffix)).toBe(url)
-  expect(() => setup('Codex', host + '; echo unsafe', false, suffix)).toThrow()
-  expect(() => setup('Codex', host, true, '; rm')).toThrow()
-  expect(setup('Codex', host, true, '0000000000000002')).not.toContain('TELLSQUAD_MCP_TOKEN_F000000000000001')
+  expect(mcpLink(host, false)).toBe(host + '/api/tellsquad/v1/mcp')
+  expect(mcpLink(host, true)).toBe(host + '/api/tellsquad/launch/mcp')
+  expect(() => mcpLink(host + '; echo unsafe', false)).toThrow()
+  const result = { key, id, expires }
+  expect(validateAgentResponse('addAgent', result)).toBe(true)
+  const paired = { ...result, pin: '0123ABCDEF89', until: expires }
+  expect(validateAgentResponse('addAgent', paired)).toBe(true)
+  expect(validateAgentResponse('addAgent', { ...paired, until: expires + 1 })).toBe(false)
+  expect(validateAgentResponse('addAgent', { ...paired, pin: 'bad' })).toBe(false)
   expect(validateAgentResponse('addAgent', { key: 'ts1_' + 'z'.repeat(43), id, expires })).toBe(false)
 })
 
-it('resets send access on changes and keeps the token out of the prompt', async () => {
-  const access = jest.fn().mockResolvedValueOnce({ agents: [] }).mockResolvedValueOnce({ key, id, expires })
+it('resets send access on changes and keeps secrets out of the MCP link', async () => {
+  const access = jest
+    .fn()
+    .mockResolvedValueOnce({ agents: [] })
+    .mockResolvedValueOnce({ key, id, expires, pin: '0123ABCDEF89', until: expires })
   await open(access)
   await fireEvent.press(await screen.findByText('Builds'))
   const toggle = () => screen.getByLabelText('mcp.write')
@@ -62,15 +55,17 @@ it('resets send access on changes and keeps the token out of the prompt', async 
   await fireEvent.press(await screen.findByText('mcp.copySetup'))
   expect(access).toHaveBeenLastCalledWith({
     action: 'addAgent',
+    pair: true,
     chats: ['Builds'],
-    label: 'Claude Code',
+    label: 'MCP',
     write: false,
   })
   const copy = jest.mocked(Clipboard.setStringAsync)
-  expect(copy.mock.calls[0][0]).toContain('mcp.instruction')
-  expect(copy.mock.calls[0][0]).toContain('/api/tellsquad/launch/mcp')
-  expect(copy.mock.calls[0][0]).toContain('TELLSQUAD_MCP_TOKEN_AAAAAAAAAAAAAAAA')
-  expect(copy.mock.calls[0][0]).not.toContain(key)
+  expect(copy.mock.calls[0][0]).toBe('https://openclawlaunch.com/api/tellsquad/launch/mcp')
+  expect(screen.queryByRole('radio')).toBeNull()
+  expect(screen.getByText('0123 ABCD EF89')).toBeTruthy()
+  expect(screen.queryByText('mcp.copyKey')).toBeNull()
+  await fireEvent.press(screen.getByText('mcp.manual'))
   expect(screen.queryByText(key)).toBeNull()
   await screen.findByText('common.copied')
   await fireEvent.press(screen.getByText('mcp.copyKey'))
@@ -83,6 +78,10 @@ it('confirms revocation before removing a connection', async () => {
     .mockResolvedValueOnce({ agents: [{ id, expires, label: 'My agent', chats: ['Builds'], write: false }] })
     .mockResolvedValueOnce({ ok: true })
   await open(access)
+  await fireEvent.press(await screen.findByText('My agent'))
+  expect(screen.getAllByText('Builds')).toHaveLength(2)
+  await fireEvent.press(screen.getByText('My agent'))
+  expect(screen.getAllByText('Builds')).toHaveLength(1)
   await fireEvent.press(await screen.findByText('mcp.revoke'))
   expect(access).toHaveBeenCalledTimes(1)
   await fireEvent.press(screen.getByText('common.remove'))
@@ -100,4 +99,108 @@ it('keeps a connection read only if any selected bot cannot receive messages', a
   await fireEvent.press(await screen.findByText('Builds'))
   await fireEvent.press(screen.getByText('Private'))
   expect(screen.getByLabelText('mcp.write')).toBeDisabled()
+})
+
+it('limits mixed sending to the selected chats that can receive messages', async () => {
+  const access = jest
+    .fn()
+    .mockResolvedValueOnce({ agents: [], scopeVersion: 2 })
+    .mockResolvedValueOnce({ id, key, expires })
+  const api = {
+    session: () => ({ current: () => true }),
+    agentAccess: access,
+    bots: async () => ({ bots: [bots[0], { ...bots[1], chattable: false }] }),
+  } as unknown as Api
+  await render(<AgentConnections source={{ api }} close={jest.fn()} />)
+  await screen.findByText('mcp.pickFirst')
+  const toggle = () => screen.getByLabelText('mcp.write')
+  expect(toggle()).toBeDisabled()
+  await fireEvent.press(screen.getByText('Private'))
+  expect(toggle()).toBeDisabled()
+  expect(screen.getByText('mcp.alertsOnly')).toBeTruthy()
+  await fireEvent.press(screen.getByText('mcp.sendable'))
+  expect(screen.queryByText('Private')).toBeNull()
+  await fireEvent.press(screen.getByText('mcp.hidden'))
+  expect(screen.getByText('Private')).toBeTruthy()
+  await fireEvent.press(screen.getByText('mcp.sendable'))
+  await fireEvent.press(screen.getByText('mcp.select (1)'))
+  expect(toggle()).toBeEnabled()
+  await fireEvent(toggle(), 'valueChange', true)
+  await fireEvent.press(screen.getByText('mcp.create'))
+  await screen.findByText('mcp.copySetup')
+  expect(screen.getByText('mcp.copyKey')).toBeTruthy()
+  expect(access).toHaveBeenLastCalledWith({
+    action: 'addAgent',
+    pair: true,
+    label: 'MCP',
+    chats: ['Private', 'Builds'],
+    write: true,
+    sendChats: ['Builds'],
+  })
+})
+
+it('selects 56 chats, changes only search matches and resets write consent', async () => {
+  const list = Array.from({ length: 56 }, (_, i) => ({ ...bots[0], name: 'Chat ' + i, key: 'c' + i }))
+  const access = jest
+    .fn()
+    .mockResolvedValueOnce({ agents: [], scopeVersion: 2 })
+    .mockResolvedValueOnce({ id, key, expires })
+  const api = {
+    session: () => ({ current: () => true }),
+    agentAccess: access,
+    bots: async () => ({ bots: list }),
+  } as unknown as Api
+  await render(<AgentConnections source={{ api }} close={jest.fn()} />)
+  await fireEvent.press(await screen.findByText('mcp.select (56)'))
+  expect(screen.getByText(/56\/100/)).toBeTruthy()
+  await fireEvent(screen.getByLabelText('mcp.write'), 'valueChange', true)
+  await fireEvent.changeText(screen.getByPlaceholderText('share.search'), 'Chat 55')
+  await fireEvent.press(screen.getByText('mcp.deselect (1)'))
+  expect(screen.getByLabelText('mcp.write').props.value).toBe(false)
+  expect(screen.getByText(/55\/100/)).toBeTruthy()
+  await fireEvent.changeText(screen.getByPlaceholderText('share.search'), 'missing')
+  expect(screen.getByText('saved.noMatch')).toBeTruthy()
+  await fireEvent.press(screen.getByText('mcp.create'))
+  await screen.findByText('mcp.copySetup')
+  expect(access).toHaveBeenLastCalledWith({
+    action: 'addAgent',
+    pair: true,
+    label: 'MCP',
+    chats: list.slice(0, -1).map((b) => b.key),
+    write: false,
+  })
+})
+
+it('offers retry after a network error and can close while a request is pending', async () => {
+  const access = jest
+    .fn()
+    .mockRejectedValueOnce(Error('offline'))
+    .mockResolvedValueOnce({ agents: [], scopeVersion: 2 })
+  await open(access)
+  await fireEvent.press(await screen.findByText('common.retry'))
+  await screen.findByText('Builds')
+  await screen.unmount()
+  const close = jest.fn()
+  const api = {
+    session: () => ({ current: () => true }),
+    agentAccess: () => new Promise(() => {}),
+  } as unknown as Api
+  await render(<AgentConnections source={{ api }} close={close} />)
+  await fireEvent.press(screen.getByLabelText('common.close'))
+  expect(close).toHaveBeenCalledTimes(1)
+})
+
+it('validates bulk scope and rejects invalid write targets from an untrusted server', () => {
+  const grant = {
+    id,
+    expires,
+    label: 'Agent',
+    chats: Array.from({ length: 100 }, (_, i) => String(i)),
+    write: true,
+    sendChats: ['7'],
+  }
+  const valid = (g: typeof grant) => validateAgentResponse('agents', { agents: [g] })
+  expect(valid(grant)).toBe(true)
+  expect(valid({ ...grant, chats: [...grant.chats, 'extra'] })).toBe(false)
+  expect(valid({ ...grant, sendChats: ['other'] })).toBe(false)
 })

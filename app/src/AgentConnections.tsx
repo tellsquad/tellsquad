@@ -12,7 +12,6 @@ import {
   View,
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import * as Crypto from 'expo-crypto'
 import * as Clipboard from 'expo-clipboard'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { usePalette } from './theme'
@@ -21,15 +20,7 @@ import { API_BASE_URL } from './config'
 import { request, serverOrigin, type Room, type Account } from './independent'
 import type { Api } from './api'
 import { setUpdateHold } from './updateHold'
-import {
-  clients,
-  connectionNames,
-  setup,
-  validateAgentResponse,
-  type Client,
-  type AgentAction,
-  type Agent,
-} from './agentSetup'
+import { mcpLink, validateAgentResponse, type AgentSetup, type AgentAction, type Agent } from './agentSetup'
 
 type Source = { api: Api } | { session: Account; rooms: Room[] }
 type Choice = { id: string; title: string; kind: string; send: boolean }
@@ -40,13 +31,18 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
   const [bound] = useState(() => ('api' in source ? source.api.session() : null))
   const [targets, setTargets] = useState<Choice[]>([])
   const [agents, setAgents] = useState<Agent[]>([])
-  const [client, setClient] = useState<Client>('Claude Code')
+  const [manual, setManual] = useState(false)
+  const [bulkScope, setBulkScope] = useState(false)
+  const limit = bulkScope ? 100 : 20
+  const [onlySendable, setOnlySendable] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   const [selected, setSelected] = useState<string[]>([])
   const [write, setWrite] = useState(false)
   const [query, setQuery] = useState('')
   const [name, setName] = useState('')
+  const [expanded, setExpanded] = useState('')
   const [confirm, setConfirm] = useState('')
-  const [created, setCreated] = useState<{ key: string; expires: number; suffix: string }>()
+  const [created, setCreated] = useState<AgentSetup>()
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const [copied, setCopied] = useState('')
@@ -54,12 +50,26 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
   const lock = useRef(false)
   const launch = 'api' in source
   const origin = launch ? API_BASE_URL : source.session.origin
-  const config = created ? setup(client, origin, launch, created.suffix) : ''
-  const variable = created ? connectionNames(created.suffix).variable : ''
-  const filtered = targets.filter(
-    (c) => selected.includes(c.id) || c.title.toLowerCase().includes(query.trim().toLowerCase()),
-  )
-  const canWrite = selected.length > 0 && selected.every((id) => targets.some((c) => c.id === id && c.send))
+  const link = created ? mcpLink(origin, launch) : ''
+  const search = query.trim().toLowerCase()
+  const filtered = targets.filter((c) => (!onlySendable || c.send) && c.title.toLowerCase().includes(search))
+  const pending = filtered.filter((c) => !selected.includes(c.id))
+  const hidden = selected.length - (filtered.length - pending.length)
+  const overLimit = selected.length + pending.length > limit
+  const sendChats = targets.filter((c) => c.send && selected.includes(c.id)).map((c) => c.id)
+  const mixed = sendChats.length !== selected.length
+  const canWrite = sendChats.length > 0 && (!mixed || bulkScope)
+  const sendHint = !selected.length
+    ? t('mcp.pickFirst')
+    : !sendChats.length
+      ? t('mcp.alertsOnly')
+      : !canWrite
+        ? t('mcp.legacy')
+        : t('mcp.eligible', { n: sendChats.length, total: selected.length })
+  function select(ids: string[]) {
+    setSelected(ids)
+    setWrite(false)
+  }
 
   async function manage(data: AgentAction) {
     if (bound && !bound.current()) throw Error('Signed out')
@@ -68,14 +78,14 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
       : await request(source.session, data.action, data)
     if (!validateAgentResponse(data.action, result) || (bound && !bound.current()))
       throw Error('Invalid response')
-    return result as { agents: Agent[]; key: string; expires: number }
+    return result as AgentSetup & { scopeVersion?: number; agents: Agent[] }
   }
   useEffect(() => {
     let live = true
     setUpdateHold('agent-setup', true)
     async function load() {
       serverOrigin(origin)
-      const list = await manage({ action: 'agents' })
+      const list = await manage({ action: 'agents', scopeVersion: 2 })
       const choices = launch
         ? (await source.api.bots()).bots
             .filter((b) => b.type !== 'coding_workspace')
@@ -87,6 +97,7 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
             }))
         : source.rooms.map((r) => ({ id: r.id, title: r.title, kind: r.kind, send: true }))
       if (live) {
+        setBulkScope(list.scopeVersion === 2)
         setAgents(list.agents)
         setTargets(choices)
         setReady(true)
@@ -103,7 +114,7 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
       live = false
       setUpdateHold('agent-setup', false)
     }
-  }, [])
+  }, [attempt])
   async function run(work: () => Promise<void>) {
     if (lock.current) return
     lock.current = true
@@ -154,27 +165,12 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
   )
   const section = [s.section, { color: p.text }]
   const note = [s.note, { color: p.secondary }]
-  const choice = (x: Client) => (
-    <Pressable
-      key={x}
-      accessibilityRole="radio"
-      accessibilityState={{ checked: client === x }}
-      disabled={busy}
-      onPress={() => {
-        setClient(x)
-        setCopied('')
-      }}
-      style={[s.tab, { backgroundColor: client === x ? p.chipActive : p.groupedBg }]}
-    >
-      <Text style={{ fontWeight: '600', color: client === x ? p.primary : p.secondary }}>{x}</Text>
-    </Pressable>
-  )
   return (
     <Modal
       visible
       animationType="slide"
       onRequestClose={() => {
-        if (!busy) close()
+        if (!busy || !ready) close()
       }}
     >
       <View
@@ -191,7 +187,7 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t('common.close')}
-              disabled={busy}
+              disabled={busy && ready}
               onPress={close}
               hitSlop={10}
             >
@@ -203,48 +199,69 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={{ paddingVertical: 18, gap: 12 }}
           >
-            <Text style={note}>{origin}</Text>
+            {!created && <Text style={note}>{origin}</Text>}
             {busy && <ActivityIndicator />}
             {!!error && (
               <Text accessibilityRole="alert" style={{ color: p.danger }}>
                 {error}
               </Text>
             )}
+            {!ready &&
+              !busy &&
+              button(t('common.retry'), () => {
+                setBusy(true)
+                setError('')
+                setAttempt((n) => n + 1)
+              })}
             {ready && (
               <>
-                <View style={s.row} accessibilityRole="radiogroup">
-                  {clients.map(choice)}
-                </View>
                 {created ? (
                   <>
-                    <Text style={section}>{t('mcp.share')}</Text>
-                    <Text style={note}>
-                      {client === 'Claude Code'
-                        ? '.mcp.json'
-                        : client === 'Codex'
-                          ? 'CLI'
-                          : 'Streamable HTTP · Bearer'}
+                    <Text style={section}>
+                      {name.trim() || t('mcp.share')} #{created.id.slice(-6)}
                     </Text>
-                    <Text style={note}>{t('mcp.instruction', { variable })}</Text>
+                    <Text style={note}>{t('mcp.instruction')}</Text>
                     <Text selectable style={[s.code, { color: p.text, backgroundColor: p.groupedBg }]}>
-                      {config}
+                      {link}
                     </Text>
                     {button(
                       t(copied === 'setup' ? 'common.copied' : 'mcp.copySetup'),
-                      () => void copy('setup', t('mcp.instruction', { variable }) + '\n\n' + config),
+                      () => void copy('setup', link),
                       false,
                       true,
                     )}
-                    <Text style={section}>{t('mcp.secret')}</Text>
-                    <Text selectable style={note}>
-                      {t('mcp.keyHint', { variable })}
+                    <Text style={note}>
+                      {write && canWrite
+                        ? t('mcp.eligible', { n: sendChats.length, total: selected.length })
+                        : t('tabs.chats') + ' · ' + selected.length + ' · ' + t('mcp.read')}
                     </Text>
+                    {created.pin && created.until && (
+                      <>
+                        <Text style={section}>{t('mcp.secret')}</Text>
+                        <Text
+                          selectable
+                          style={{ fontSize: 22, color: p.text, fontWeight: '600', letterSpacing: 1 }}
+                        >
+                          {created.pin.match(/.{4}/g)?.join(' ')}
+                        </Text>
+                        <Text style={note}>
+                          {t('mcp.pairHint', { origin, date: new Date(created.until).toLocaleTimeString() })}
+                        </Text>
+                      </>
+                    )}
                     <Text style={note}>
                       {t('mcp.until', { date: new Date(created.expires).toLocaleDateString() })}
                     </Text>
-                    {button(
-                      t(copied === 'key' ? 'common.copied' : 'mcp.copyKey'),
-                      () => void copy('key', created.key),
+                    {created.pin && !manual ? (
+                      button(t('mcp.manual'), () => setManual(true))
+                    ) : (
+                      <>
+                        <Text style={note}>{t('mcp.keyHint')}</Text>
+                        {button(
+                          t(copied === 'key' ? 'common.copied' : 'mcp.copyKey'),
+                          () => void copy('key', created.key),
+                        )}
+                      </>
                     )}
                     {button(t('common.done'), close)}
                   </>
@@ -252,28 +269,53 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
                   <>
                     {!!agents.length && <Text style={section}>{t('mcp.connections')}</Text>}
                     {agents.map((a) => (
-                      <View key={a.id} style={[s.row, { paddingVertical: 8 }]}>
-                        <View style={{ flex: 1, gap: 4 }}>
-                          <Text style={{ fontSize: 16, color: p.text, fontWeight: '600' }}>{a.label}</Text>
-                          <Text style={note}>
-                            {t(a.write ? 'mcp.write' : 'mcp.read')} ·{' '}
-                            {t('mcp.until', { date: new Date(a.expires).toLocaleDateString() })}
-                          </Text>
-                          <Text style={note}>
-                            {a.chats.map((id) => targets.find((c) => c.id === id)?.title || '…').join(', ')}
-                          </Text>
+                      <View key={a.id} style={{ paddingVertical: 6, gap: 6 }}>
+                        <View style={s.row}>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityState={{ expanded: expanded === a.id }}
+                            style={{ flex: 1, gap: 4 }}
+                            disabled={busy}
+                            onPress={() => setExpanded(expanded === a.id ? '' : a.id)}
+                          >
+                            <Text style={{ fontSize: 16, color: p.text, fontWeight: '600' }}>{a.label}</Text>
+                            <Text style={note}>#{a.id.slice(-6)}</Text>
+                            <Text style={note}>
+                              {t(a.write ? 'mcp.write' : 'mcp.read')} ·{' '}
+                              {t('mcp.until', { date: new Date(a.expires).toLocaleDateString() })}
+                            </Text>
+                            <Text style={[note, { color: p.primary }]}>
+                              {t('tabs.chats')} · {a.chats.length}{' '}
+                              <Ionicons name={expanded === a.id ? 'chevron-up' : 'chevron-down'} size={14} />
+                            </Text>
+                          </Pressable>
+                          {button(t(confirm === a.id ? 'common.remove' : 'mcp.revoke'), () => {
+                            if (confirm !== a.id) {
+                              setConfirm(a.id)
+                              return
+                            }
+                            void run(async () => {
+                              await manage({ action: 'revokeAgent', id: a.id })
+                              setAgents(agents.filter((x) => x.id !== a.id))
+                              setConfirm('')
+                            })
+                          })}
                         </View>
-                        {button(t(confirm === a.id ? 'common.remove' : 'mcp.revoke'), () => {
-                          if (confirm !== a.id) {
-                            setConfirm(a.id)
-                            return
-                          }
-                          void run(async () => {
-                            await manage({ action: 'revokeAgent', id: a.id })
-                            setAgents(agents.filter((x) => x.id !== a.id))
-                            setConfirm('')
-                          })
-                        })}
+                        {expanded === a.id &&
+                          a.chats.map((id) => (
+                            <View key={id} style={s.row}>
+                              <Text style={[note, { flex: 1 }]}>
+                                {targets.find((c) => c.id === id)?.title || id}
+                              </Text>
+                              <Text style={[note, { maxWidth: '50%' }]}>
+                                {t(
+                                  a.write && (!a.sendChats || a.sendChats.includes(id))
+                                    ? 'mcp.write'
+                                    : 'mcp.read',
+                                )}
+                              </Text>
+                            </View>
+                          ))}
                       </View>
                     ))}
                     <TextInput
@@ -281,13 +323,13 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
                       maxLength={48}
                       value={name}
                       editable={!busy}
-                      placeholder={client}
+                      placeholder={t('mcp.name')}
                       placeholderTextColor={p.secondary}
-                      accessibilityLabel={t('bot.nameExternal')}
+                      accessibilityLabel={t('mcp.name')}
                       onChangeText={setName}
                     />
                     <Text style={section}>
-                      {t('mcp.choose')} · {selected.length}/20
+                      {t('mcp.choose')} · {selected.length}/{limit}
                     </Text>
                     <Text style={note}>{t('mcp.readHint')}</Text>
                     {!targets.length && <Text style={note}>{t('access.empty')}</Text>}
@@ -302,6 +344,75 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
                         autoCorrect={false}
                       />
                     )}
+                    {!!targets.length && (
+                      <View style={[s.row, { flexWrap: 'wrap', justifyContent: 'space-between' }]}>
+                        <Pressable
+                          accessibilityRole="button"
+                          disabled={busy || !filtered.length || overLimit}
+                          onPress={() =>
+                            select(
+                              pending.length
+                                ? [...selected, ...pending.map((c) => c.id)]
+                                : selected.filter((id) => !filtered.some((c) => c.id === id)),
+                            )
+                          }
+                          style={[s.row, { minHeight: 44, opacity: !filtered.length || overLimit ? 0.5 : 1 }]}
+                        >
+                          <Ionicons
+                            name={pending.length || !filtered.length ? 'square-outline' : 'checkbox'}
+                            size={21}
+                            color={p.primary}
+                          />
+                          <Text style={{ color: p.primary, fontSize: 15, fontWeight: '600' }}>
+                            {t(!pending.length && filtered.length ? 'mcp.deselect' : 'mcp.select')} (
+                            {filtered.length})
+                          </Text>
+                        </Pressable>
+                        {targets.some((c) => !c.send) && targets.some((c) => c.send) && (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityState={{ selected: onlySendable }}
+                            disabled={busy}
+                            onPress={() => setOnlySendable(!onlySendable)}
+                            style={[
+                              s.row,
+                              {
+                                paddingHorizontal: 12,
+                                minHeight: 40,
+                                borderRadius: 12,
+                                backgroundColor: onlySendable ? p.chipActive : p.groupedBg,
+                              },
+                            ]}
+                          >
+                            <Ionicons
+                              name={onlySendable ? 'checkmark' : 'filter-outline'}
+                              color={onlySendable ? p.primary : p.secondary}
+                              size={16}
+                            />
+                            <Text
+                              style={{ color: onlySendable ? p.primary : p.secondary, fontWeight: '600' }}
+                            >
+                              {t('mcp.sendable')}
+                            </Text>
+                          </Pressable>
+                        )}
+                      </View>
+                    )}
+                    {hidden > 0 && (
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={busy}
+                        style={{ minHeight: 36, justifyContent: 'center' }}
+                        onPress={() => {
+                          setQuery('')
+                          setOnlySendable(false)
+                        }}
+                      >
+                        <Text style={[note, { color: p.primary }]}>{t('mcp.hidden', { n: hidden })}</Text>
+                      </Pressable>
+                    )}
+                    {overLimit && <Text style={note}>{t('mcp.limit', { n: limit })}</Text>}
+                    {!!targets.length && !filtered.length && <Text style={note}>{t('saved.noMatch')}</Text>}
                     {filtered.map(({ id, title, kind, send }) => {
                       const checked = selected.includes(id)
                       return (
@@ -309,13 +420,11 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
                           key={id}
                           accessibilityRole="checkbox"
                           accessibilityState={{ checked }}
-                          disabled={busy || (!checked && selected.length >= 20)}
+                          disabled={busy || (!checked && selected.length >= limit)}
                           style={[s.row, { paddingVertical: 6 }]}
-                          onPress={() => {
-                            const next = checked ? selected.filter((k) => k !== id) : [...selected, id]
-                            setSelected(next)
-                            setWrite(false)
-                          }}
+                          onPress={() =>
+                            select(checked ? selected.filter((k) => k !== id) : [...selected, id])
+                          }
                         >
                           <Ionicons
                             name={checked ? 'checkbox' : 'square-outline'}
@@ -367,22 +476,24 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
                   disabled={!canWrite || busy}
                 />
               </View>
+              <Text accessibilityLiveRegion="polite" style={note}>
+                {sendHint}
+              </Text>
               {write && <Text style={[s.note, { color: p.danger }]}>{t('mcp.risk')}</Text>}
               {button(
                 t('mcp.create'),
                 () =>
                   void run(async () => {
-                    const suffix = Array.from(Crypto.getRandomBytes(8), (n) =>
-                      n.toString(16).padStart(2, '0'),
-                    ).join('')
-                    const { key, expires } = await manage({
+                    const { id, key, expires, pin, until } = await manage({
                       action: 'addAgent',
+                      pair: true,
                       chats: selected,
-                      label: name.trim() || client,
+                      label: name.trim() || 'MCP',
                       write: write && canWrite,
+                      ...(write && canWrite && mixed ? { sendChats } : {}),
                     })
                     Keyboard.dismiss()
-                    setCreated({ key, expires, suffix })
+                    setCreated({ id, key, expires, pin, until })
                   }),
                 !selected.length,
                 true,
@@ -397,7 +508,6 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
 const s = StyleSheet.create({
   frame: { width: '100%', maxWidth: 600, paddingHorizontal: 20, alignSelf: 'center', flex: 1 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  tab: { paddingVertical: 12, paddingHorizontal: 4, flexGrow: 1, alignItems: 'center', borderRadius: 12 },
   btn: { padding: 13, borderRadius: 12 },
   field: { borderWidth: 1, borderRadius: 12, padding: 12, fontSize: 16 },
   section: { fontWeight: '600', fontSize: 17, marginTop: 4 },

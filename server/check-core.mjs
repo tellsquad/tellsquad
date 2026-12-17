@@ -267,3 +267,57 @@ test('agent connections expire with the issuing session and never store usable k
   store.disconnect('session', 'me')
   assert.equal(store.lookup(long.key), null)
 })
+
+test('bulk grants enforce the original send subset even when a read-only bot becomes writable', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  const store = agentTools.agentStore(db)
+  const chats = Array.from({ length: 100 }, (_, i) => 'bot-' + i)
+  const data = { action: 'addAgent', label: 'Test', chats, write: true, sendChats: [chats[0]] }
+  const manage = (params) => store.manage('me', 'session', params, chats, Infinity, [chats[0]])
+  for (const sendChats of [undefined, [], [chats[1]], ['other'], [chats[0], chats[0]], 'all'])
+    assert.equal(manage({ ...data, sendChats }), null)
+  assert.equal(manage({ ...data, write: false }), null)
+  assert.equal(manage({ ...data, chats: [chats[1]] }), null)
+  const tooMany = [...chats, 'extra']
+  assert.equal(store.manage('me', 'session', { ...data, chats: tooMany }, tooMany), null)
+  const { key, id } = manage(data)
+  const legacy = manage({ action: 'agents' }).agents[0]
+  assert.equal(legacy.chats.length, 20)
+  assert.equal(legacy.write, true)
+  assert.equal(legacy.sendChats, undefined)
+  const listed = manage({ action: 'agents', scopeVersion: 2 }).agents[0]
+  assert.deepEqual(listed.chats, chats)
+  assert.deepEqual(listed.sendChats, data.sendChats)
+  const grant = store.lookup(key)
+  const sent = []
+  const access = {
+    list: async () => chats.slice(0, 2).map((id) => ({ id, canSend: true })),
+    send: async (chat) => sent.push(chat),
+    read: async (chat) => chat,
+  }
+  async function use(name, args) {
+    const req = new Request(url, { method: 'POST', headers: { Authorization: 'Bearer ' + key } })
+    const rpc = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }
+    return (
+      await agentTools.mcp(
+        req,
+        async () => ({ grant, access }),
+        async () => rpc,
+      )
+    ).json()
+  }
+  const targets = JSON.parse((await use('list_chats', {})).result.content[0].text)
+  assert.deepEqual(
+    targets.map((t) => t.canSend),
+    [true, false],
+  )
+  assert.ok((await use('read_messages', { chat: chats[1] })).result)
+  assert.ok((await use('send_message', { chat: chats[1], text: 'blocked' })).error)
+  assert.ok((await use('send_message', { chat: chats[0], text: 'approved' })).result)
+  assert.deepEqual(sent, [chats[0]])
+  manage({ action: 'revokeAgent', id })
+  assert.equal(store.lookup(key), null)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM agent_send_scope').get().n, 0)
+})

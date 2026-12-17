@@ -5,6 +5,7 @@ import { isAbsolute } from 'node:path'
 import nodemailer from 'nodemailer'
 import { openInbox, path } from './core.ts'
 import * as agentTools from './mcp.ts'
+import { pairing } from './pairing.ts'
 import { login, providers } from './social.ts'
 
 process.umask(0o077)
@@ -42,7 +43,13 @@ createServer({ requestTimeout: 15000 }, async (incoming, out) => {
   try {
     const pathname = incoming.url.split('?')[0]
     const isMcp = pathname === path + '/mcp'
-    if (!isMcp && pathname !== path) {
+    const action =
+      pathname === '/.well-known/oauth-protected-resource/api/tellsquad/v1/mcp'
+        ? 'resource'
+        : pathname === '/.well-known/oauth-authorization-server/api/tellsquad/oauth/v1'
+          ? 'metadata'
+          : /^\/api\/tellsquad\/oauth\/v1\/(register|authorize|token)$/.exec(pathname)?.[1]
+    if (!action && !isMcp && pathname !== path) {
       out.writeHead(404).end()
       return
     }
@@ -58,11 +65,18 @@ createServer({ requestTimeout: 15000 }, async (incoming, out) => {
       headers,
       ...(method === 'POST' ? { body: Readable.toWeb(incoming), duplex: 'half' } : {}),
     })
-    const res = isMcp
-      ? await inbox.handleMcp(req, ip)
-      : method === 'GET' && inbox.limit('oauth:' + ip, 30)
-        ? await login(req, PUBLIC_ORIGIN + path, inbox.grant)
-        : await inbox.handle(req, ip)
+    const res = action
+      ? inbox.limit(
+          'pair:' + action + ':' + ip,
+          action === 'register' || (action === 'authorize' && method === 'POST') ? 20 : 120,
+        )
+        ? await pairing(req, PUBLIC_ORIGIN, 'v1', action, inbox.agents)
+        : new Response(null, { status: 429 })
+      : isMcp
+        ? await inbox.handleMcp(req, ip)
+        : method === 'GET' && inbox.limit('oauth:' + ip, 30)
+          ? await login(req, PUBLIC_ORIGIN + path, inbox.grant)
+          : await inbox.handle(req, ip)
     out.writeHead(res.status, Object.fromEntries(res.headers)).end(Buffer.from(await res.arrayBuffer()))
   } catch {
     out.writeHead(500).end()

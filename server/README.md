@@ -16,10 +16,10 @@ Run the service as a dedicated unprivileged user. Create a persistent directory 
 | SMTP_FROM | Sender address authorized by the mail provider |
 | PORT | Optional loopback port, defaults to 8787 |
 
-Start with `npm start`. Forward `/api/tellsquad/v1` and its `/mcp` endpoint over HTTPS. Preserve query parameters and the Authorization header. Overwrite X-Real-IP with the actual client address. For example, inside an nginx HTTPS server block directly facing clients:
+Start with `npm start`. Forward the API, MCP, discovery and sign-in paths over HTTPS. Preserve query parameters and the Authorization header. Overwrite X-Real-IP with the actual client address. For example, inside an nginx HTTPS server block directly facing clients:
 
 ```nginx
-location ~ ^/api/tellsquad/v1(?:/mcp)?$ {
+location ~ ^/(?:api/tellsquad/v1(?:/mcp)?|api/tellsquad/oauth/v1/(?:authorize|token|register)|\.well-known/oauth-protected-resource/api/tellsquad/v1/mcp|\.well-known/oauth-authorization-server/api/tellsquad/oauth/v1)$ {
     client_max_body_size 16k;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_pass http://127.0.0.1:8787;
@@ -49,7 +49,7 @@ Use `{"action":"read"}` for the latest 50 messages in chronological order. To fe
 
 ## MCP for agents
 
-From Chats, choose **Connect an agent (MCP)**. Each connection has its own private bearer key and can access only the selected chats. Use the URL `https://chat.example.org/api/tellsquad/v1/mcp` on your own domain. This endpoint accepts stateless Streamable HTTP POST requests. Clients that require OAuth or a persistent SSE stream are unsupported.
+From Chats, choose **Connect an agent (MCP)**. Each connection has its own private bearer key and can access only the selected chats. Use the URL `https://chat.example.org/api/tellsquad/v1/mcp` on your own domain. This endpoint accepts stateless Streamable HTTP POST requests. Clients can sign in through OAuth with dynamic client registration, an authorization code and S256 PKCE. The app shows a one-time code valid for up to ten minutes. Enter it only on your own server’s approval page. Supported callbacks include loopback HTTP on localhost or 127.0.0.1 with a high port and a /callback path. For other clients, configure a private Bearer token instead. Completing either method disables the other for that connection. Persistent SSE streams are unsupported.
 
 | Tool | Behavior |
 | --- | --- |
@@ -57,4 +57,4 @@ From Chats, choose **Connect an agent (MCP)**. Each connection has its own priva
 | `read_messages` | Takes a `chat` ID and an optional `limit` from 1 to 50. Returns the latest text messages in chronological order, 10 by default. |
 | `send_message` | Available only with sending enabled. Takes a `chat` ID and `text` of up to 3,000 UTF-16 code units. Sends as the user. Read the chat later for a bot reply. |
 
-The server stores a hash of each key. A user can have up to 25 connections, each with 1 to 20 chats. Leaving a chat removes it from all that user's connections. Rejoining requires fresh permission. Access expires with the issuing session or after 30 days, whichever comes first. If a key is lost or exposed, disconnect the agent and create a new connection. Disconnect explicitly before signing out offline.
+The server stores a hash of each key. A user can have up to 25 connections, each with 1 to 100 chats. **Select all** applies to the current search results. New chats are never included automatically. Sending is off by default. Turning it on only covers selected chats that can receive messages at setup time. Leaving a chat removes it from all that user's connections. Rejoining requires fresh permission. Access expires with the issuing session or after 30 days, whichever comes first. If a key is lost or exposed, disconnect the agent and create a new connection. Disconnect explicitly before signing out offline.

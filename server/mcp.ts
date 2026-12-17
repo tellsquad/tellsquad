@@ -7,6 +7,10 @@ export type Grant = {
   session: string
   chats: string[]
   write: boolean
+  sendChats?: string[]
+}
+export function canSendTo(grant: Grant, id: string) {
+  return grant.write && grant.chats.includes(id) && (!grant.sendChats || grant.sendChats.includes(id))
 }
 export type Target = { id: string; title: string; kind: string; canSend: boolean }
 export type ChatAccess = {
@@ -29,30 +33,69 @@ export function agentStore(db: DatabaseSync) {
       digest TEXT UNIQUE NOT NULL, label TEXT NOT NULL, chats TEXT NOT NULL,
       writable INTEGER NOT NULL, expires INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS agent_send_scope (
+      agent TEXT PRIMARY KEY REFERENCES agent_access(id) ON DELETE CASCADE,
+      targets TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS agent_pairs (
+      agent TEXT PRIMARY KEY REFERENCES agent_access(id) ON DELETE CASCADE,
+      pin TEXT UNIQUE, code TEXT UNIQUE, binding TEXT, until INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS agent_clients (client TEXT PRIMARY KEY, callbacks TEXT, until INTEGER);
     CREATE INDEX IF NOT EXISTS agent_owner ON agent_access(owner);
     CREATE INDEX IF NOT EXISTS agent_expires ON agent_access(expires);
   `)
-  function manage(owner: string, session: string, data: Data, available: string[], until = Infinity) {
+  // A mixed grant stays read-only to older servers. Its exact write scope
+  // never expands if a notification bot later gains a webhook.
+  function permissions(row: Record<string, unknown>) {
+    const chats = JSON.parse(String(row.chats)) as string[]
+    if (typeof row.targets !== 'string') return { chats, write: row.writable === 1 }
+    const sendChats = (JSON.parse(row.targets) as string[]).filter((id) => chats.includes(id))
+    return { chats, write: sendChats.length > 0, sendChats }
+  }
+  const join = ' FROM agent_access LEFT JOIN agent_send_scope ON agent_send_scope.agent=id '
+  function manage(
+    owner: string,
+    session: string,
+    data: Data,
+    available: string[],
+    until = Infinity,
+    sendable = available,
+  ) {
     const now = Date.now()
     db.prepare('DELETE FROM agent_access WHERE expires<=?').run(now)
     if (data.action === 'agents') {
       const agents = db
-        .prepare('SELECT id,label,chats,writable,expires FROM agent_access WHERE owner=? ORDER BY rowid DESC')
+        .prepare(
+          'SELECT id,label,chats,writable,targets,expires' +
+            join +
+            'WHERE owner=? ORDER BY agent_access.rowid DESC',
+        )
         .all(owner)
         .map((row) => ({
           id: row.id,
           label: row.label,
-          chats: JSON.parse(String(row.chats)),
-          write: row.writable === 1,
+          ...permissions(row),
           expires: row.expires,
         }))
-      return { agents }
+      // Earlier clients reject the entire list for a single large grant.
+      // Keep those connections visible and revocable on old installs.
+      if (data.scopeVersion === 2) return { agents, scopeVersion: 2 }
+      return {
+        agents: agents.map(({ id, label, expires, write, chats }) => ({
+          id,
+          label,
+          expires,
+          write,
+          chats: chats.length > 20 ? [...chats.slice(0, 19), '…'] : chats,
+        })),
+      }
     }
     if (data.action === 'revokeAgent' && typeof data.id === 'string') {
       db.prepare('DELETE FROM agent_access WHERE owner=? AND id=?').run(owner, data.id)
       return { ok: true }
     }
-    const { chats, label, write } = data
+    const { chats, label, write, sendChats } = data
     if (
       data.action !== 'addAgent' ||
       typeof label !== 'string' ||
@@ -62,11 +105,22 @@ export function agentStore(db: DatabaseSync) {
       typeof write !== 'boolean' ||
       !Array.isArray(chats) ||
       !chats.length ||
-      chats.length > 20 ||
+      chats.length > 100 ||
       new Set(chats).size !== chats.length ||
       !chats.every((k) => typeof k === 'string' && available.includes(k))
     )
       return null
+    if (
+      sendChats !== undefined &&
+      (!write ||
+        !Array.isArray(sendChats) ||
+        !sendChats.length ||
+        sendChats.length > chats.length ||
+        new Set(sendChats).size !== sendChats.length ||
+        !sendChats.every((k) => chats.includes(k)))
+    )
+      return null
+    if (write && !(sendChats ?? chats).every((k: string) => sendable.includes(k))) return null
     const expires = Math.min(now + duration, until)
     if (expires <= now) return null
     const key = 'tm1_' + random()
@@ -83,23 +137,51 @@ export function agentStore(db: DatabaseSync) {
         digest(key),
         label.trim(),
         JSON.stringify(chats),
-        Number(write),
+        Number(write && !sendChats),
         expires,
         owner,
       )
-    return row.changes ? { key, id, expires } : null
+    if (!row.changes) return null
+    if (sendChats) {
+      try {
+        db.prepare('INSERT INTO agent_send_scope(agent,targets) VALUES (?,?)').run(
+          id,
+          JSON.stringify(sendChats),
+        )
+      } catch (error) {
+        db.prepare('DELETE FROM agent_access WHERE id=?').run(id)
+        throw error
+      }
+    }
+    if (data.pair === true) {
+      const pin = randomBytes(6).toString('hex').toUpperCase()
+      const until = Math.min(expires, now + 600000)
+      try {
+        db.prepare('INSERT INTO agent_pairs(agent,pin,until) VALUES (?,?,?)').run(id, digest(pin), until)
+      } catch (error) {
+        db.prepare('DELETE FROM agent_access WHERE id=?').run(id)
+        throw error
+      }
+      return { key, id, expires, pin, until }
+    }
+    return { key, id, expires }
   }
   function lookup(token: string): Grant | null {
     if (!/^tm1_[\w-]{43}$/.test(token)) return null
     const row = db
-      .prepare('SELECT owner,session,chats,writable FROM agent_access WHERE digest=? AND expires>?')
+      .prepare(
+        'SELECT owner,session,chats,writable,targets,id, EXISTS(SELECT 1 FROM agent_pairs WHERE agent=agent_access.id) AS pairing' +
+          join +
+          'WHERE digest=? AND expires>?',
+      )
       .get(digest(token), Date.now())
+    // Using the manual credential closes the unused browser pairing.
+    if (row?.pairing) db.prepare('DELETE FROM agent_pairs WHERE agent=?').run(String(row.id))
     return row
       ? {
           owner: String(row.owner),
           session: String(row.session),
-          chats: JSON.parse(String(row.chats)),
-          write: row.writable === 1,
+          ...permissions(row),
         }
       : null
   }
@@ -122,7 +204,71 @@ export function agentStore(db: DatabaseSync) {
       else db.prepare('DELETE FROM agent_access WHERE id=?').run(row.id)
     }
   }
-  return { manage, lookup, disconnect, leave, sessions }
+  // Public OAuth clients. Only the redirect allowlist in pairing.ts can register.
+  function register(callbacks: string[]) {
+    const client = random()
+    const now = Date.now()
+    db.prepare('DELETE FROM agent_clients WHERE until<=?').run(now)
+    const row = db
+      .prepare('INSERT INTO agent_clients SELECT ?,?,? WHERE (SELECT count(*) FROM agent_clients)<10000')
+      .run(client, JSON.stringify(callbacks), now + duration)
+    return row.changes ? client : null
+  }
+  function registered(client: string): string[] | null {
+    const row = db
+      .prepare('SELECT callbacks FROM agent_clients WHERE client=? AND until>?')
+      .get(client, Date.now())
+    return row ? JSON.parse(String(row.callbacks)) : null
+  }
+  function pending(kind: 'pin' | 'code', value: string): Grant | null {
+    const row = db
+      .prepare(
+        'SELECT owner,session,chats,writable,targets' +
+          join +
+          'JOIN agent_pairs AS pairs ON pairs.agent=id WHERE pairs.' +
+          (kind === 'pin' ? 'pin' : 'code') +
+          '=? AND pairs.until>? AND expires>?',
+      )
+      .get(digest(value), Date.now(), Date.now())
+    return row ? { owner: String(row.owner), session: String(row.session), ...permissions(row) } : null
+  }
+  function approve(pin: string, binding: string) {
+    const code = random()
+    const now = Date.now()
+    const row = db
+      .prepare('UPDATE agent_pairs SET pin=NULL,code=?,binding=?,until=min(until,?) WHERE pin=? AND until>?')
+      .run(digest(code), digest(binding), now + 120000, digest(pin), now)
+    return row.changes ? code : null
+  }
+  // Authorization codes work once. Rotate the fallback bearer atomically.
+  function redeem(code: string, binding: string, client: string) {
+    const key = 'tm1_' + random()
+    const now = Date.now()
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const pair = db
+        .prepare('DELETE FROM agent_pairs WHERE code=? AND binding=? AND until>? RETURNING agent')
+        .get(digest(code), digest(binding), now)
+      const row =
+        pair &&
+        db
+          .prepare('UPDATE agent_access SET digest=? WHERE id=? AND expires>? RETURNING expires')
+          .get(digest(key), String(pair.agent), now + 1000)
+      if (row) db.prepare('UPDATE agent_clients SET until=? WHERE client=?').run(now + duration, client)
+      db.exec('COMMIT')
+      return row
+        ? {
+            access_token: key,
+            token_type: 'Bearer',
+            expires_in: Math.floor((Number(row.expires) - now) / 1000),
+          }
+        : null
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
+  return { manage, lookup, disconnect, leave, sessions, register, registered, pending, approve, redeem }
 }
 
 const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
@@ -164,6 +310,7 @@ export async function mcp(
   // A reverse proxy can give the app an internal request URL. Only a
   // server-configured public origin may override it, never forwarded headers.
   expectedOrigin = new URL(req.url).origin,
+  service: 'launch' | 'v1' = 'v1',
 ) {
   if (req.method !== 'POST')
     return new Response(null, { status: 405, headers: { ...headers, Allow: 'POST' } })
@@ -175,7 +322,10 @@ export async function mcp(
   if (!auth)
     return new Response(null, {
       status: 401,
-      headers: { ...headers, 'WWW-Authenticate': 'Bearer realm="Tellsquad"' },
+      headers: {
+        ...headers,
+        'WWW-Authenticate': `Bearer realm="Tellsquad", resource_metadata="${expectedOrigin}/.well-known/oauth-protected-resource/api/tellsquad/${service}/mcp"`,
+      },
     })
   const msg = await readBody(req).catch(() => null)
   const fail = (id: unknown, code: number, message: string, status = 200) =>
@@ -214,7 +364,12 @@ export async function mcp(
     if (params.name === 'list_chats' && !Object.keys(args).length) {
       const targets = (await access.list()).filter((t) => grant.chats.includes(t.id))
       return output(
-        targets.map(({ id, title, kind, canSend }) => ({ id, title, kind, canSend: grant.write && canSend })),
+        targets.map(({ id, title, kind, canSend }) => ({
+          id,
+          title,
+          kind,
+          canSend: canSendTo(grant, id) && canSend,
+        })),
       )
     }
     const { chat, text, limit = 10 } = args
@@ -230,7 +385,7 @@ export async function mcp(
       return output(await access.read(chat, limit))
     if (
       params.name === 'send_message' &&
-      grant.write &&
+      canSendTo(grant, chat) &&
       Object.keys(args).length === 2 &&
       typeof text === 'string' &&
       text.trim() &&
