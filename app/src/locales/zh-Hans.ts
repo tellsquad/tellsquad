@@ -465,6 +465,7 @@ export const zhHans: Messages = {
   'chat.nFiles#other': '{count} 个文件',
   'chat.pasteImage': '粘贴已复制的图片',
   'chat.attach': '发送照片或文件',
+  'chat.commands': '命令',
   'chat.stopsOnPause': '  ·  暂停时停止',
   'chat.cancelRecording': '取消录音',
   'chat.readingVoice': '正在识别你的语音…',

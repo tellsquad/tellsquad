@@ -497,6 +497,7 @@ export const ar: Messages = {
   'chat.nFiles#other': '{count} ملف',
   'chat.pasteImage': 'لصق الصورة المنسوخة',
   'chat.attach': 'إرسال صورة أو ملف',
+  'chat.commands': 'الأوامر',
   'chat.stopsOnPause': '  ·  يتوقف عند الإيقاف المؤقت',
   'chat.cancelRecording': 'إلغاء التسجيل',
   'chat.readingVoice': 'جارٍ قراءة صوتك…',

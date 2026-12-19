@@ -184,6 +184,9 @@ export default function ChatScreen() {
   // The bot's own state from the last poll (running, sleeping, stopped…), and a Wake in progress.
   const [botStatus, setBotStatus] = useState<string | null>(null)
   const [commands, setCommands] = useState<ChatCommand[] | undefined>(undefined)
+  // A webhook bot's published menu: offered by "/" and the command button only. Stop and /stop stay
+  // with `commands` (agent chats), so a webhook bot still gets "/stop" as a message.
+  const [commandMenu, setCommandMenu] = useState<ChatCommand[] | undefined>(undefined)
   const [waking, setWaking] = useState(false)
   const wakingRef = useRef(false)
   const [wakeError, setWakeError] = useState<string | null>(null)
@@ -270,6 +273,7 @@ export default function ChatScreen() {
       setBusy(r.busy)
       if (r.botStatus !== undefined) setBotStatus(r.botStatus)
       if (r.commands) setCommands(r.commands)
+      if (!asked) setCommandMenu(r.commandMenu)
       setLoaded(true)
       setError(null)
       // Failed sends, and sends the app was closed on last time (src/sendJournal.ts), against what the server has:
@@ -1124,7 +1128,7 @@ export default function ChatScreen() {
           attachments={pending.map((f) => ({ uri: f.uri, name: f.name, isImage: isImageName(f.name) || f.type.startsWith('image/') }))}
           onRemoveAttachment={removePending}
           voice={voiceOn ? voice : undefined}
-          commands={commands}
+          commands={commands ?? commandMenu}
           onCommand={send}
           running={inFlight && !!commands}
           onStop={commands ? () => void stop() : undefined}

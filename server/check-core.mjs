@@ -4,7 +4,7 @@ import * as agentTools from './mcp.ts'
 import { openInbox, path, hash } from './core.ts'
 import { login, providers } from './social.ts'
 const url = 'https://chat.example.org' + path
-function fixture(t) {
+function fixture(t, policy = {}) {
   const sent = new Map()
   const app = openInbox(
     ':memory:',
@@ -13,6 +13,7 @@ function fixture(t) {
     },
     [],
     agentTools,
+    policy,
   )
   t.after(() => app.close())
   async function call(action, params = {}, token = '', status = 200) {
@@ -320,4 +321,28 @@ test('bulk grants enforce the original send subset even when a read-only bot bec
   manage({ action: 'revokeAgent', id })
   assert.equal(store.lookup(key), null)
   assert.equal(db.prepare('SELECT count(*) AS n FROM agent_send_scope').get().n, 0)
+})
+
+test('a failing created() hook, sync or async, never breaks sign-in or the process', async (t) => {
+  const stray = []
+  const onStray = (e) => stray.push(e)
+  process.on('unhandledRejection', onStray)
+  t.after(() => process.off('unhandledRejection', onStray))
+  const seen = []
+  const { user } = fixture(t, {
+    created: async (info) => {
+      seen.push(info.email)
+      throw new Error('hook down')
+    },
+  })
+  assert.ok(await user('async-hook@example.org'))
+  const { user: user2 } = fixture(t, {
+    created: () => {
+      throw new Error('hook down')
+    },
+  })
+  assert.ok(await user2('sync-hook@example.org'))
+  await new Promise((r) => setTimeout(r, 20))
+  assert.deepEqual(seen, ['async-hook@example.org'])
+  assert.deepEqual(stray, [])
 })

@@ -58,6 +58,9 @@ export interface ChatTranscript {
   botStatus?: string | null
   /** Slash commands this bot takes, for the menu shown while typing "/". Older servers omit it. */
   commands?: ChatCommand[]
+  /** A webhook bot's published command menu (PUT /api/v1/commands): the "/" list and button only,
+   * never the Stop handling `commands` brings. Older servers omit it. */
+  commandMenu?: ChatCommand[]
   /** The session on screen (Hermes and OpenClaw bots). Older servers omit it. */
   session?: { id: string; title: string; current: boolean }
 }
@@ -110,6 +113,8 @@ export interface ChatCommand {
   /** What follows the name, e.g. "<id>"; "<...>" is required, "[...]" optional. */
   args?: string
   description: string
+  /** A heading the menu groups this command under. */
+  group?: string
 }
 
 export interface SendChatResult {

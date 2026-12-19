@@ -471,6 +471,7 @@ export const en = {
   'chat.nFiles#other': '{count} files',
   'chat.pasteImage': 'Paste copied image',
   'chat.attach': 'Send a photo or file',
+  'chat.commands': 'Commands',
   'chat.stopsOnPause': '  ·  stops when you pause',
   'chat.cancelRecording': 'Cancel recording',
   'chat.readingVoice': 'Reading your voice…',

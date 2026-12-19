@@ -465,6 +465,7 @@ export const pt: Messages = {
   'chat.nFiles#other': '{count} arquivos',
   'chat.pasteImage': 'Colar imagem copiada',
   'chat.attach': 'Enviar uma foto ou arquivo',
+  'chat.commands': 'Comandos',
   'chat.stopsOnPause': '  ·  para quando você pausa',
   'chat.cancelRecording': 'Cancelar gravação',
   'chat.readingVoice': 'Entendendo sua voz…',

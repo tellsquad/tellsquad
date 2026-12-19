@@ -5,6 +5,9 @@ export const path = '/api/tellsquad/v1'
 export const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 export const secret = () => randomBytes(32).toString('base64url')
 export type Mailer = (address: string, code: string) => Promise<void>
+export type SignupInfo = { email: string; ip: string; ua: string; country: string; today: number }
+// Optional host hooks. refuse() is awaited before a code is sent; created() fires after a NEW account commits.
+export type Policy = { refuse?: (email: string) => Promise<boolean>; created?: (info: SignupInfo) => void | Promise<void> }
 type Data = Record<string, unknown>
 const headers = {
   'Cache-Control': 'no-store',
@@ -49,6 +52,7 @@ export function openInbox(
   mail: Mailer,
   providers: string[] = [],
   agentTools?: typeof import('./mcp'),
+  policy: Policy = {},
 ) {
   const db = new DatabaseSync(file)
   db.exec(`
@@ -65,6 +69,21 @@ export function openInbox(
     CREATE TABLE IF NOT EXISTS messages(seq INTEGER,room TEXT REFERENCES rooms,sender TEXT,body TEXT,at INTEGER, PRIMARY KEY(room,seq));
 
   `)
+  // In-code migration for databases created before signup records existed. Adds columns only; never rewrites rows.
+  const have = new Set(db.prepare('PRAGMA table_info(people)').all().map((c) => String(c.name)))
+  for (const [name, type] of [
+    ['created_at', 'INTEGER'],
+    ['ip', 'TEXT'],
+    ['ua', 'TEXT'],
+    ['blocked_at', 'INTEGER'],
+  ])
+    if (!have.has(name))
+      try {
+        db.exec('ALTER TABLE people ADD COLUMN ' + name + ' ' + type)
+      } catch (e) {
+        // A second process may have added it between the check and the ALTER.
+        if (!/duplicate column/i.test(String(e))) throw e
+      }
   const agents = agentTools?.agentStore(db)
   function limit(key: string, max: number, ms = 60000) {
     const now = Date.now()
@@ -103,6 +122,7 @@ export function openInbox(
     )
   }
   let sweepAt = 0
+  let mailFailedAt = 0
   async function handle(req: Request, ip: string) {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers })
     if (req.method !== 'POST') return deny(405)
@@ -121,17 +141,38 @@ export function openInbox(
       )
         return deny(429)
       const id = secret()
+      // A blocked account or a refused domain gets the same answer as a real send, so nothing can be probed.
+      if (
+        db.prepare('SELECT 1 FROM people WHERE email=? AND blocked_at IS NOT NULL').get(email) ||
+        (await policy.refuse?.(email).catch(() => false))
+      ) {
+        // Real sends wait on DNS and SMTP; pad so latency does not reveal a refusal.
+        await new Promise((r) => setTimeout(r, 400 + randomInt(0, 800)))
+        // While mail is failing, real sends answer 503, so a refusal must too.
+        if (Date.now() - mailFailedAt < 300000) return deny(503)
+        return reply({ id })
+      }
       const code = randomInt(10000000, 100000000).toString()
       grant(email, id, code)
       try {
         await mail(email, code)
       } catch {
+        mailFailedAt = Date.now()
         db.prepare('DELETE FROM grants WHERE id=?').run(hash(id))
         return deny(503)
       }
+      mailFailedAt = 0
       return reply({ id })
     }
-    return transaction(() => {
+    if (action === 'verify' && policy.refuse) {
+      // Covers every grant source (email code and social callbacks): a refused domain never gets an account.
+      const peek = db.prepare('SELECT email FROM grants WHERE id=? AND until>?').get(hash(field(data.id)), Date.now())
+      // Same lookup for unknown ids (dummy address) so timing does not reveal which ids were refused.
+      const refused = await policy.refuse(peek ? String(peek.email) : 'nobody@example.invalid').catch(() => false)
+      if (peek && refused) return deny(401)
+    }
+    let created: SignupInfo | undefined
+    const result = transaction(() => {
       if (action === 'verify') {
         const id = field(data.id)
         const code = field(data.code)
@@ -142,7 +183,28 @@ export function openInbox(
         if (!row || row.proof !== hash(id + ':' + code + ':' + (verifier ? hash(verifier) : '')))
           return deny(401)
         db.prepare('DELETE FROM grants WHERE id=?').run(hash(id))
-        db.prepare('INSERT OR IGNORE INTO people VALUES(?,?)').run(randomBytes(8).toString('hex'), row.email)
+        if (db.prepare('SELECT 1 FROM people WHERE email=? AND blocked_at IS NOT NULL').get(row.email))
+          return deny(401)
+        const now = Date.now()
+        const made = db
+          .prepare('INSERT OR IGNORE INTO people(id,email,created_at,ip,ua) VALUES(?,?,?,?,?)')
+          .run(
+            randomBytes(8).toString('hex'),
+            row.email,
+            now,
+            ip.slice(0, 64),
+            (req.headers.get('user-agent') ?? '').slice(0, 200),
+          )
+        if (made.changes) {
+          const day = now - (now % 86400000)
+          created = {
+            email: String(row.email),
+            ip,
+            ua: (req.headers.get('user-agent') ?? '').slice(0, 200),
+            country: (req.headers.get('cf-ipcountry') ?? '').slice(0, 2),
+            today: Number(db.prepare('SELECT count(*) AS n FROM people WHERE created_at>=?').get(day)?.n),
+          }
+        }
         const person = db.prepare('SELECT id FROM people WHERE email=?').get(row.email)!
         const token = 'ts1_' + secret()
         db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(
@@ -155,10 +217,19 @@ export function openInbox(
       const token = req.headers.get('authorization')?.match(/^Bearer ((?:ts1|tb1)_[\w-]{43})$/)?.[1]
       if (!token) return deny(401)
       const digest = hash(token)
-      const bot = token.startsWith('tb1_') ? db.prepare('SELECT id FROM rooms WHERE bot=?').get(digest) : null
+      const bot = token.startsWith('tb1_') ? db
+            .prepare(
+              'SELECT id FROM rooms WHERE bot=? AND NOT EXISTS (SELECT 1 FROM people WHERE id=rooms.owner AND blocked_at IS NOT NULL)',
+            )
+            .get(digest)
+        : null
       const user = bot
         ? 'bot'
-        : db.prepare('SELECT person FROM sessions WHERE id=? AND until>?').get(digest, Date.now())?.person
+        : db
+            .prepare(
+              'SELECT s.person FROM sessions s JOIN people p ON p.id=s.person WHERE s.id=? AND s.until>? AND p.blocked_at IS NULL',
+            )
+            .get(digest, Date.now())?.person
       if (typeof user !== 'string') return deny(401)
       if (!bot && agents && ['agents', 'addAgent', 'revokeAgent'].includes(String(action))) {
         const session = db.prepare('SELECT until FROM sessions WHERE id=?').get(digest)!
@@ -295,6 +366,15 @@ export function openInbox(
       }
       return deny(403)
     })
+    if (created) {
+      const info = created
+      // The hook may be async: a throw or a rejection is the host's problem, never the sign-in's,
+      // and never an unhandled rejection that would end the server.
+      void Promise.resolve()
+        .then(() => policy.created?.(info))
+        .catch(() => {})
+    }
+    return result
   }
   function send(user: string, room: string, body: string) {
     if (
@@ -321,7 +401,9 @@ export function openInbox(
           const g = agents.lookup(key)
           return g &&
             db
-              .prepare('SELECT 1 FROM sessions WHERE id=? AND person=? AND until>?')
+              .prepare(
+                'SELECT 1 FROM sessions s JOIN people p ON p.id=s.person WHERE s.id=? AND s.person=? AND s.until>? AND p.blocked_at IS NULL',
+              )
               .get(g.session, g.owner, Date.now())
             ? g
             : null

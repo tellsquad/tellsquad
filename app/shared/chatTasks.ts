@@ -90,7 +90,7 @@ export class TaskManager {
   close = () => { if (!this.state.saving) this.set({ screen: 'closed', error: undefined }) }
   list = () => {
     if (this.state.saving) return
-    this.set({ screen: 'list', error: undefined, selected: undefined })
+    this.set({ screen: 'list', loaded: false, error: undefined, selected: undefined })
     void this.refresh()
   }
   edit(selected?: Task) {

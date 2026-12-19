@@ -481,6 +481,7 @@ export const ru: Messages = {
   'chat.nFiles#other': '{count} файла',
   'chat.pasteImage': 'Вставить скопированное изображение',
   'chat.attach': 'Отправить фото или файл',
+  'chat.commands': 'Команды',
   'chat.stopsOnPause': '  ·  остановится, если поставить на паузу',
   'chat.cancelRecording': 'Отменить запись',
   'chat.readingVoice': 'Распознаём голос…',

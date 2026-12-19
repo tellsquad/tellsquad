@@ -36,7 +36,7 @@ import { MESSAGE_FONT_CAP, usePalette } from './theme'
 import { MAX_BUBBLE_WIDTH } from './tableLayout'
 import { stepWords } from './steps'
 import { toast } from './toast'
-import { commandMatches, commandTap } from './commands'
+import { commandComplete, commandHint, commandMatches, commandPick, commandSections, moveHighlight } from './commands'
 import type { ChatCommand, ChatMessage, FileBot } from './types'
 import { hasSomethingToSave, saveMessage, type SaveParts } from './saveToSaved'
 import { startSendTo } from './sendTo'
@@ -764,7 +764,7 @@ export function Composer({
   onRemoveAttachment?: (index: number) => void
   /** The microphone, on accounts and chats that have it. */
   voice?: { state: 'idle' | 'recording' | 'working'; seconds: number; levels: LevelStore; start: () => void; stop: () => void; cancel: () => void }
-  /** The bot's slash commands: typing "/" lists them, as in Telegram. */
+  /** The bot's slash commands: typing "/" or tapping the "/" button lists them, as in Telegram. */
   commands?: ChatCommand[]
   /** Send a command straight away (tapping one that needs nothing more). */
   onCommand?: (text: string) => void
@@ -781,7 +781,80 @@ export function Composer({
     if (replyTo) input.current?.focus()
   }, [replyTo])
   const attachment = attachments.length > 0
-  const matches = attachment || disabled ? [] : commandMatches(value, commands)
+  // The "/" button opens the whole menu over whatever is typed; typing "/" opens it as well, filtering as it goes.
+  const [menuOpen, setMenuOpen] = useState(false)
+  // The text the list was closed on (Esc, the button): it stays closed until the text changes.
+  const [dismissed, setDismissed] = useState<string | null>(null)
+  // The Mac's ↑ ↓ row, by name, so a menu the bot republishes meanwhile cannot shift it onto another command.
+  const [highlightName, setHighlightName] = useState<string | null>(null)
+  const offered = attachment || disabled ? [] : commands ?? []
+  const browsing = menuOpen && offered.length > 0
+  const matches = browsing ? offered : dismissed === value ? [] : attachment || disabled ? [] : commandMatches(value, commands)
+  // Under their headings for the whole menu; a filtered list stays flat, best match last as before.
+  const sections = browsing || value === '/' ? commandSections(matches) : [{ group: null, commands: matches }]
+  const shown = sections.flatMap((x) => x.commands)
+  const listOpen = shown.length > 0
+  const highlightAt = highlightName === null ? -1 : shown.findIndex((c) => c.name === highlightName)
+  const highlight = highlightAt >= 0 ? highlightAt : null
+  const hint = listOpen ? null : commandHint(value, offered)
+  const change = (s: string) => {
+    if (menuOpen) setMenuOpen(false)
+    setDismissed(null)
+    setHighlightName(null)
+    onChange(s)
+  }
+  const closeMenu = () => {
+    setMenuOpen(false)
+    setHighlightName(null)
+    if (value === '/') onChange('')
+    else setDismissed(value)
+  }
+  const pick = (c: ChatCommand) => {
+    const r = commandPick(c, value, offered)
+    setMenuOpen(false)
+    setHighlightName(null)
+    if ('fill' in r || !onCommand) {
+      const next = 'fill' in r ? r.fill : r.send
+      setDismissed(next)
+      onChange(next)
+      input.current?.focus()
+    } else {
+      onCommand(r.send)
+      // A draft typed before opening the menu stays for later (sending a command clears the field).
+      if (r.keep) {
+        setDismissed(r.keep)
+        onChange(r.keep)
+      }
+    }
+  }
+  // Keeps the Mac's highlighted row in view inside the scrolling list: when it moves, and when its row
+  // is laid out again (a republished menu can move it). Measurements start over each time the list opens.
+  const listRef = useRef<React.ComponentRef<typeof ScrollView>>(null)
+  const rowsAt = useRef(new Map<string, { y: number; h: number }>())
+  const listView = useRef({ offset: 0, height: 0 })
+  const revealRow = (name: string | null) => {
+    const row = name ? rowsAt.current.get(name) : undefined
+    const v = listView.current
+    if (!row || !v.height) return
+    if (row.y < v.offset) listRef.current?.scrollTo({ y: Math.max(0, row.y - 22), animated: false })
+    else if (row.y + row.h > v.offset + v.height) listRef.current?.scrollTo({ y: row.y + row.h - v.height, animated: false })
+  }
+  useEffect(() => {
+    revealRow(highlightName)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- revealRow reads refs only
+  }, [highlightName])
+  useEffect(() => {
+    if (listOpen) return
+    rowsAt.current.clear()
+    listView.current = { offset: 0, height: 0 }
+  }, [listOpen])
+  // An ordinary send closes the menu, so a row highlighted before it cannot be picked by the next Enter.
+  const sendNow = () => {
+    setMenuOpen(false)
+    setHighlightName(null)
+    setDismissed(null)
+    onSend()
+  }
   const showMic = !!voice && voice.state === 'idle' && !running && !disabled && !value.trim() && !attachment
   const canSend = !disabled && !sending && (value.trim().length > 0 || attachment)
   return (
@@ -839,30 +912,85 @@ export function Composer({
           ))}
         </ScrollView>
       ) : null}
-      {matches.length ? (
-        <ScrollView style={[styles.commandList, { borderBottomColor: p.border }]} keyboardShouldPersistTaps="always">
-          {matches.map((c, i) => (
-            <Pressable
-              key={c.name}
-              accessibilityRole="button"
-              accessibilityLabel={`/${c.name}: ${c.description}`}
-              onPress={() => {
-                const tap = commandTap(c)
-                if ('fill' in tap || !onCommand) onChange('fill' in tap ? tap.fill : `/${c.name}`)
-                else onCommand(tap.send)
-              }}
-              style={({ pressed }) => [styles.commandRow, i > 0 && { borderTopColor: p.border, borderTopWidth: StyleSheet.hairlineWidth }, pressed && { backgroundColor: p.chip }]}
-            >
-              <Text style={{ color: p.primary, fontSize: 15, fontWeight: '600' }}>
-                /{c.name}
-                {c.args ? <Text style={{ color: p.secondary, fontWeight: '400' }}> {c.args}</Text> : null}
+      {listOpen ? (
+        <ScrollView
+          ref={listRef}
+          style={[styles.commandList, browsing && styles.commandMenu, { borderBottomColor: p.border }]}
+          keyboardShouldPersistTaps="always"
+          scrollEventThrottle={32}
+          onScroll={(e) => { listView.current.offset = e.nativeEvent.contentOffset.y }}
+          onLayout={(e) => {
+            listView.current.height = e.nativeEvent.layout.height
+            revealRow(highlightName)
+          }}
+        >
+          {sections.flatMap((sec, si) => [
+            sec.group ? (
+              <Text key={`group:${si}`} style={[styles.commandGroup, { color: p.secondary, backgroundColor: p.chip }]} numberOfLines={1} accessibilityRole="header">
+                {sec.group.toUpperCase()}
               </Text>
-              <Text style={{ color: p.secondary, fontSize: 13 }} numberOfLines={1}>{c.description}</Text>
-            </Pressable>
-          ))}
+            ) : null,
+            ...sec.commands.map((c, i) => {
+              const selected = shown.indexOf(c) === highlight
+              return (
+                <Pressable
+                  key={`cmd:${c.name}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={`/${c.name}: ${c.description}`}
+                  accessibilityState={{ selected }}
+                  onPress={() => pick(c)}
+                  onLayout={(e) => {
+                    rowsAt.current.set(c.name, { y: e.nativeEvent.layout.y, h: e.nativeEvent.layout.height })
+                    if (c.name === highlightName) revealRow(c.name)
+                  }}
+                  style={({ pressed }) => [
+                    styles.commandRow,
+                    i > 0 && { borderTopColor: p.border, borderTopWidth: StyleSheet.hairlineWidth },
+                    (pressed || selected) && { backgroundColor: p.chip },
+                  ]}
+                >
+                  <Text style={{ color: p.primary, fontSize: 15, fontWeight: '600' }}>
+                    /{c.name}
+                    {c.args ? <Text style={{ color: p.secondary, fontWeight: '400' }}> {c.args}</Text> : null}
+                  </Text>
+                  <Text style={{ color: p.secondary, fontSize: 13 }} numberOfLines={1}>{c.description}</Text>
+                </Pressable>
+              )
+            }),
+          ])}
         </ScrollView>
+      ) : hint ? (
+        // What the command just picked still needs, while it is typed.
+        <View style={[styles.commandHint, { borderBottomColor: p.border }]}>
+          <Text style={{ color: p.secondary, fontSize: 13 }} numberOfLines={1}>
+            <Text style={{ color: p.primary, fontWeight: '600' }}>/{hint.name}</Text> {hint.args}
+            {hint.description ? ` · ${hint.description}` : ''}
+          </Text>
+        </View>
       ) : null}
       <View style={styles.composer}>
+        {offered.length ? (
+          // The twin of ⊕ beside it, the same size and weight: tap for every command, tap again to close.
+          <Pressable
+            onPress={() => {
+              if (listOpen) closeMenu()
+              else {
+                setHighlightName(null)
+                setDismissed(null)
+                setMenuOpen(true)
+              }
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={t('chat.commands')}
+            accessibilityState={{ expanded: listOpen }}
+            hitSlop={6}
+            style={[styles.attach, styles.commandButton, listOpen && { backgroundColor: p.chip }]}
+          >
+            {/* ⊕'s own ring (remove-circle-outline shares add-circle-outline's circle) with its bar turned
+                into a slash: the same size, weight and position as the attach button beside it. */}
+            <Ionicons name="remove-circle-outline" size={30} color={p.primary} style={{ transform: [{ rotate: '-66deg' }] }} />
+          </Pressable>
+        ) : null}
         {onAttach ? (
           <Pressable
             onPress={onAttach}
@@ -902,7 +1030,7 @@ export function Composer({
           <TextInput
             ref={input}
             value={value}
-            onChangeText={onChange}
+            onChangeText={change}
             placeholder={placeholder}
             // Named for a screen reader even once text hides the placeholder.
             accessibilityLabel={placeholder || t('chat.composerLabel')}
@@ -915,9 +1043,40 @@ export function Composer({
               Platform.OS === 'web'
                 ? (e) => {
                     const k = e.nativeEvent as { key: string; shiftKey?: boolean; isComposing?: boolean; keyCode?: number }
-                    if (k.key !== 'Enter' || k.shiftKey || k.isComposing || k.keyCode === 229) return
+                    if (k.isComposing || k.keyCode === 229) return
+                    // The command list: ↑ ↓ move, Tab writes the highlighted (else first) command into the field
+                    // without sending it, Enter on a row moved to with ↑ ↓ picks it, Esc closes.
+                    if (listOpen) {
+                      if (k.key === 'ArrowDown' || k.key === 'ArrowUp') {
+                        e.preventDefault()
+                        const at = moveHighlight(highlight, shown.length, k.key === 'ArrowDown' ? 1 : -1)
+                        setHighlightName(at === null ? null : shown[at].name)
+                        return
+                      }
+                      if (k.key === 'Tab' && !k.shiftKey) {
+                        e.preventDefault()
+                        const c = shown[highlight ?? 0] ?? shown[0]
+                        const next = commandComplete(c, value, offered)
+                        setMenuOpen(false)
+                        setHighlightName(null)
+                        setDismissed(next)
+                        onChange(next)
+                        return
+                      }
+                      if (k.key === 'Enter' && !k.shiftKey && highlight !== null && shown[highlight]) {
+                        e.preventDefault()
+                        pick(shown[highlight])
+                        return
+                      }
+                      if (k.key === 'Escape') {
+                        e.preventDefault()
+                        closeMenu()
+                        return
+                      }
+                    }
+                    if (k.key !== 'Enter' || k.shiftKey) return
                     e.preventDefault()
-                    if (canSend) onSend()
+                    if (canSend) sendNow()
                   }
                 : undefined
             }
@@ -939,7 +1098,7 @@ export function Composer({
           </Pressable>
         ) : disabled ? null : (
           <Pressable
-            onPress={onSend}
+            onPress={sendNow}
             accessibilityRole="button"
             disabled={!canSend}
             accessibilityLabel={t('chat.send')}
@@ -1255,7 +1414,12 @@ const styles = StyleSheet.create({
   starter: { flexDirection: 'row', alignItems: 'center', gap: 10, alignSelf: 'stretch', borderWidth: 1, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 11, marginTop: 8 },
   sendingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 2, marginTop: 4 },
   commandList: { maxHeight: 232, borderBottomWidth: StyleSheet.hairlineWidth },
+  // The whole menu gets more room than a filtered list.
+  commandMenu: { maxHeight: 340 },
   commandRow: { paddingHorizontal: 16, paddingVertical: 9 },
+  commandGroup: { fontSize: 11, fontWeight: '700', letterSpacing: 0.4, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 3 },
+  commandHint: { paddingHorizontal: 16, paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth },
+  commandButton: { borderRadius: 999, marginRight: 4 },
   stepRow: { flexDirection: 'row', alignItems: 'flex-start' },
   stepIcon: { width: 18, height: 19, marginRight: 6 },
   header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
