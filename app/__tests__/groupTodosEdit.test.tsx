@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react-native'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native'
 import GroupTodos from '../app/group-todos/[id]'
 import { ApiError } from '../src/api'
 import type { GroupCheck } from '../src/types'
@@ -16,7 +16,15 @@ jest.mock('@expo/vector-icons/Ionicons', () => () => null)
 jest.mock('@expo/vector-icons', () => ({ Ionicons: () => null }))
 jest.mock('../src/TaskShareButton', () => ({ TaskShareButton: () => null }))
 jest.mock('../src/toast', () => ({ toast: jest.fn() }))
-jest.mock('../src/auth', () => ({ useApi: () => mockApi, useAuth: () => ({ api: mockApi, mediaHeaders: () => ({}) }) }))
+jest.mock('../src/auth', () => ({ useApi: () => mockApi, useAuth: () => ({ api: mockApi, mediaHeaders: () => ({}), getToken: () => mockToken }) }))
+// Each test signs in as its own account, agreed to the community rules unless it says otherwise.
+let mockToken = 'bix_test'
+let mockRulesAgreed = true
+jest.mock('../src/cache', () => ({
+  ...jest.requireActual('../src/cache'),
+  readCache: (k: string) => (k.startsWith('terms_') && mockRulesAgreed ? jest.requireActual('../src/moderation').TERMS_VERSION : null),
+  writeCache: () => true,
+}))
 jest.mock('../src/pickFile', () => ({
   ...jest.requireActual('../src/pickFile'),
   pickFiles: jest.fn(async () => ({ ok: true, files: [{ uri: 'file:///plan.html', name: 'plan.html', type: 'text/html', size: 12 }], tooLarge: [] })),
@@ -63,14 +71,22 @@ const mockApi = {
     for (const f of files) await mockApi.addTodoFile(g, c, f)
   }),
   removeTodoFile: jest.fn(async (_g: string, _c: string, _f: string) => ({ ok: true as const })),
+  setGroupCheck: jest.fn(async (_g: string, _c: string, _done: boolean) => ({ ok: true as const })),
+  termsVersion: jest.fn(async () => ({ version: null as string | null })),
+  acceptTerms: jest.fn(async (_v: string) => ({ ok: true as const })),
 }
 
+let account = 0
 beforeEach(() => {
+  mockToken = `bix_test_${++account}`
+  mockRulesAgreed = true
+  mockApi.acceptTerms.mockClear()
   checks = [todo('c1', '周报草稿：数据、图表'), todo('c2', 'Buy milk')]
   mockApi.groupChecks.mockClear()
   mockApi.addGroupTodo.mockClear()
   mockApi.addTodoFile.mockClear()
   mockApi.removeTodoFile.mockClear()
+  mockApi.setGroupCheck.mockClear()
   mockApi.editGroupCheck.mockReset()
   // Stored like the server does, so the refetch after a save reads it back.
   mockApi.editGroupCheck.mockImplementation(async (_g, c, text) => {
@@ -186,5 +202,64 @@ describe('files on a to-do', () => {
       fireEvent.press(screen.getByLabelText('Pick a file'))
     })
     expect(mockApi.addTodoFile).toHaveBeenCalledWith('g1', 'c1', expect.objectContaining({ name: 'plan.html' }))
+  })
+})
+
+describe('the community rules', () => {
+  it('not agreed: Add opens them and adds nothing, the words stay; agreed, the next Add adds it once', async () => {
+    mockRulesAgreed = false
+    await render(<GroupTodos />)
+    await screen.findByText('Buy milk')
+    await fireEvent.changeText(screen.getByPlaceholderText('Add a to-do'), 'Plan the trip')
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Add'))
+    })
+    await act(async () => {
+      fireEvent.press(await screen.findByLabelText('I agree'))
+    })
+    expect(mockApi.acceptTerms).toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByLabelText('I agree')).toBeNull())
+    expect(mockApi.addGroupTodo).not.toHaveBeenCalled()
+    expect(screen.getByPlaceholderText('Add a to-do').props.value).toBe('Plan the trip')
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Add'))
+    })
+    await waitFor(() => expect(mockApi.addGroupTodo).toHaveBeenCalledTimes(1))
+    expect(mockApi.addGroupTodo).toHaveBeenCalledWith('g1', 'Plan the trip')
+  })
+
+  it('not agreed: an edit is not saved, and stays open as typed', async () => {
+    mockRulesAgreed = false
+    await render(<GroupTodos />)
+    await screen.findByText('Buy milk')
+    await fireEvent.press(screen.getAllByRole('button', { name: 'Edit to-do' })[1])
+    await fireEvent.changeText(screen.getByDisplayValue('Buy milk'), 'Buy oat milk')
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Save'))
+    })
+    expect(await screen.findByLabelText('I agree')).toBeTruthy()
+    expect(mockApi.editGroupCheck).not.toHaveBeenCalled()
+    expect(screen.getByDisplayValue('Buy oat milk')).toBeTruthy()
+  })
+
+  it('not agreed: ticking a to-do done (told to the group with my name) opens them and marks nothing', async () => {
+    mockRulesAgreed = false
+    await render(<GroupTodos />)
+    await act(async () => {
+      fireEvent.press(await screen.findByRole('checkbox', { name: 'Buy milk' }))
+    })
+    expect(await screen.findByLabelText('I agree')).toBeTruthy()
+    expect(mockApi.setGroupCheck).not.toHaveBeenCalled()
+  })
+
+  it('not agreed: un-ticking my own tick still works (it publishes nothing)', async () => {
+    mockRulesAgreed = false
+    checks = [{ ...todo('c2', 'Buy milk'), mine: true }]
+    await render(<GroupTodos />)
+    await act(async () => {
+      fireEvent.press(await screen.findByRole('checkbox', { name: 'Buy milk' }))
+    })
+    await waitFor(() => expect(mockApi.setGroupCheck).toHaveBeenCalledWith('g1', 'c2', false))
+    expect(screen.queryByLabelText('I agree')).toBeNull()
   })
 })

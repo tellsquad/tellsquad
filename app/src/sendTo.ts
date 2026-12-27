@@ -1,7 +1,7 @@
 import * as FileSystem from 'expo-file-system/legacy'
 import { Platform } from 'react-native'
 import { router } from 'expo-router'
-import { ApiError, MAX_SEND_TEXT, type Api } from './api'
+import { ApiError, MAX_SEND_TEXT, type Api, type ApiSession } from './api'
 import { mimeFor } from './fileBots'
 import { batchFiles } from './pickFile'
 import type { SaveParts } from './saveToSaved'
@@ -111,12 +111,31 @@ async function localCopy(f: { name: string; url?: string; localUri?: string }, h
   return { file: { uri: res.uri, name: f.name, type, size: await sizeOf(res.uri) }, temp }
 }
 
+/** The sign-in a forward started under ended (a sign-out, or another account): it stops, saying nothing. */
+export class SendToAccountChanged extends Error {
+  constructor() {
+    super('signed in as someone else')
+  }
+}
+
 /**
  * Send the message into one chat. Throws when nothing went; `failed` lists files that did not.
+ * Everything goes as `asOf`, the sign-in that started it: each send, and each try again, first
+ * checks it is still the one, so what one account forwards never goes out as the next one.
  * What went is taken off `parts` as it goes, so trying the SAME chat again after a failure
  * part way through sends only the rest. Give each chat its own copy (see send-to.tsx).
  */
-export async function sendToChat(api: Api, headers: Record<string, string> | undefined, groupId: string, parts: SaveParts, from: string): Promise<{ failed: string[] }> {
+export async function sendToChat(
+  api: Api,
+  headers: Record<string, string> | undefined,
+  groupId: string,
+  parts: SaveParts,
+  from: string,
+  asOf: ApiSession = api.session(),
+): Promise<{ failed: string[] }> {
+  const still = () => {
+    if (!asOf.current()) throw new SendToAccountChanged()
+  }
   const text = forwardText(parts.text, from)
   const failed: string[] = []
   const copies: { file: PickedFile; temp: string | null; src: SaveParts['files'][number] }[] = []
@@ -130,6 +149,7 @@ export async function sendToChat(api: Api, headers: Record<string, string> | und
     }
     if (copies.length === 0 && !text) throw new Error(failed[0] ?? t('sendTo.nothing'))
     if (copies.length === 0) {
+      still()
       await api.sendGroup(groupId, text)
       parts.text = ''
       return { failed }
@@ -138,17 +158,24 @@ export async function sendToChat(api: Api, headers: Record<string, string> | und
     // a long one first, on its own (a caption has a smaller limit than a line).
     const caption = text.length <= MAX_CAPTION ? text : ''
     if (text && !caption) {
+      still()
       await api.sendGroup(groupId, text)
       parts.text = ''
     }
     // One upload takes up to 10 files and 100 MB in all.
     const batches = batchFiles(copies.map((c) => ({ ...c, size: c.file.size })), MAX_FILES_PER_SEND)
-    const isBusy = async () => (await api.groupMessages(groupId)).turn?.running === true
+    const isBusy = async () => {
+      still()
+      return (await api.groupMessages(groupId)).turn?.running === true
+    }
     // Each batch waits for the bots to finish with what went before (the text, or the batch before).
     for (const [i, batch] of batches.entries()) {
       const last = i === batches.length - 1
       const files = batch.map((c) => c.file)
-      await sendWhenFree(() => api.sendGroupFiles(groupId, files, last ? caption : ''), isBusy)
+      await sendWhenFree(() => {
+        still()
+        return api.sendGroupFiles(groupId, files, last ? caption : '')
+      }, isBusy)
       const sent = new Set(batch.map((c) => c.src))
       parts.files = parts.files.filter((f) => !sent.has(f))
       if (last) parts.text = ''

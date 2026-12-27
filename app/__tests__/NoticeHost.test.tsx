@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
-import { NoticeHost } from '../src/NoticeHost'
+import { NoticeHost, ToastInModal } from '../src/NoticeHost'
+import { Modal, View } from 'react-native'
 import { resetNotices, showDialog, showToast } from '../src/noticeStore'
 
 let mockPath = '/files/fb1'
@@ -63,5 +64,29 @@ describe('NoticeHost', () => {
     } finally {
       jest.useRealTimers()
     }
+  })
+
+  it('a toast said while a sheet with its own line is open shows in that sheet, once', async () => {
+    const sheet = (open: boolean) => (
+      <SafeAreaProvider initialMetrics={metrics}>
+        <NoticeHost />
+        {open ? (
+          <Modal visible transparent>
+            <View testID="sheet">
+              <ToastInModal />
+            </View>
+          </Modal>
+        ) : null}
+      </SafeAreaProvider>
+    )
+    const { rerender } = await render(sheet(true))
+    await act(async () => {
+      showToast('Could not block bob')
+    })
+    expect(screen.getAllByText('Could not block bob')).toHaveLength(1)
+    expect(screen.getByTestId('sheet')).toContainElement(screen.getByText('Could not block bob'))
+    // The sheet closes: the line is drawn by the screen's own host again.
+    await rerender(sheet(false))
+    expect(screen.getAllByText('Could not block bob')).toHaveLength(1)
   })
 })

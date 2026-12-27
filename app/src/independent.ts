@@ -1,3 +1,4 @@
+import { safeLink } from './moderation'
 // These accounts have their own server, token namespace and storage. Never use the
 // Launch request helper, which handles the signed-in customer's device session.
 export const cloudOrigin = 'https://openclawlaunch.com'
@@ -13,7 +14,12 @@ export type Room = {
   inviteOpen: 0 | 1
 }
 export type Message = { seq: number; sender: string; body: string; at: number }
-export type Listing = { user: string; rooms: Room[] }
+export type Listing = { user: string; rooms: Room[]; termsVersion?: string | null }
+/** `members` and `canSend`: servers with moderation (info.moderation). */
+export type Reading = { messages: Message[]; inviteOpen: boolean; inviteActive?: boolean; members?: string[]; canSend?: boolean }
+export type Blocked = { person: string; at: number }
+/** What a server's `info` says about blocking and reporting; null when it has none. */
+export type Moderation = { terms?: string; privacy?: string }
 export class Failure extends Error {
   status: number
   constructor(status: number) {
@@ -32,6 +38,13 @@ export function serverOrigin(raw: string) {
   )
     throw new Failure(400)
   return url.origin
+}
+
+/** Blocking, reporting and community rules are offered only by a server that says it has them. */
+export function moderationOf(info: unknown): Moderation | null {
+  const v = info as { moderation?: unknown; terms?: unknown; privacy?: unknown } | null
+  if (!v || v.moderation !== 1) return null
+  return { terms: safeLink(v.terms), privacy: safeLink(v.privacy) }
 }
 
 const opaque = (value: unknown) => typeof value === 'string' && /^[\w-]{43}$/.test(value)
@@ -91,6 +104,7 @@ export async function request(
           verify: () => account(target.origin, v.token),
           list: () =>
             human(v.user) &&
+            (v.termsVersion == null || (typeof v.termsVersion === 'string' && v.termsVersion.length <= 32)) &&
             Array.isArray(v.rooms) &&
             v.rooms.length <= 100 &&
             v.rooms.every(
@@ -106,6 +120,8 @@ export async function request(
             ),
           read: () =>
             typeof v.inviteOpen === 'boolean' &&
+            (v.canSend === undefined || typeof v.canSend === 'boolean') &&
+            (v.members === undefined || (Array.isArray(v.members) && v.members.length <= 100 && v.members.every(human))) &&
             Array.isArray(v.messages) &&
             v.messages.length <= 50 &&
             v.messages.every(
@@ -122,6 +138,15 @@ export async function request(
           rotate: () => validKey(v.key),
           join: () => opaque(v.room) && v.key === undefined,
           send: () => v.ok === true,
+          blocks: () =>
+            Array.isArray(v.blocked) &&
+            v.blocked.length <= 1000 &&
+            v.blocked.every((b: Blocked) => b && human(b.person) && Number.isSafeInteger(b.at)),
+          block: () => v.ok === true,
+          unblock: () => v.ok === true,
+          // With block, the answer says whether the block was made: anything but a boolean is no answer.
+          report: () => v.ok === true && (v.blocked === undefined ? data.block !== true : typeof v.blocked === 'boolean'),
+          terms: () => v.ok === true,
           leave: () => v.ok === true,
           logout: () => v.ok === true,
         } as Record<string, () => unknown>

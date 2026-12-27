@@ -27,6 +27,17 @@ function setup(responses: Response[], token: string | null = 'bix_test') {
 }
 
 describe('api client', () => {
+  it('opts into immediate group delivery only for the selected send', async () => {
+    const { api, calls } = setup(Array.from({ length: 4 }, () => jsonResponse(202, { turnId: 'turn' })))
+    await api.sendGroup('g', 'later', 'normal')
+    await api.sendGroup('g', 'now', 'same-id', true)
+    await api.sendQueuedGroupNow('g', 'row')
+    await api.sendGroupFiles('g', [{ name: 'pic.png', uri: 'file:///pic.png', type: 'image/png', size: 20 }], 'caption', 'upload', true)
+    expect(JSON.parse(String(calls[0].init.body))).toMatchObject({ queue: true })
+    expect(JSON.parse(String(calls[1].init.body))).toMatchObject({ queue: false, sendId: 'same-id' })
+    expect(calls.map((c) => c.url.split('/groups/g/')[1])).toEqual(['messages', 'messages?now=1', 'queued/row', 'attachments?now=1'])
+  })
+
   it('does not answer a read made after a send with a poll that set off before it', async () => {
     let releasePoll: (r: Response) => void = () => undefined
     const calls: string[] = []

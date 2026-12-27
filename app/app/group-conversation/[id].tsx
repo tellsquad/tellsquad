@@ -13,6 +13,8 @@ import { Banner } from '../../src/ui'
 import { isMine } from '../../src/chatGroups'
 import { groupSendsBusy } from '../../src/groupConversations'
 import { t } from '../../src/i18n'
+import { useLaunchModeration } from '../../src/launchModeration'
+import { reportableLine } from '../../src/moderation'
 
 /** An earlier conversation of the group, to read; Continue makes it the group's chat again. */
 export default function GroupConversation() {
@@ -23,6 +25,8 @@ export default function GroupConversation() {
   const list = useLoad(() => api.groupConversations(id), { cacheKey: `convs:${id}` })
   const canContinue = list.data?.canContinue ?? owner === '1'
   const [busy, setBusy] = useState(false)
+  // Report and Block, as in the conversation now: only the writer the server stored.
+  const moderation = useLaunchModeration()
   const now = new Date()
   const title = t('conv.readTitle')
   const reversed = [...(data?.messages ?? [])].filter((m) => m.content.trim() || m.attachmentUrl).reverse()
@@ -53,6 +57,7 @@ export default function GroupConversation() {
         <FlatList
           inverted
           data={reversed}
+          extraData={moderation.blockedKey}
           keyExtractor={(m) => m.id}
           contentContainerStyle={{ paddingHorizontal: 8, paddingVertical: 10 }}
           renderItem={({ item, index }) => {
@@ -72,6 +77,11 @@ export default function GroupConversation() {
                   failed={item.status === 'error'}
                   time={clockTime(item.createdAt)}
                   fileGroup={id}
+                  moderationOptions={
+                    reportableLine(item, mine) && item.authorUserId
+                      ? moderation.options({ userId: item.authorUserId, name: item.speakerName }, { groupId: id, messageId: item.id })
+                      : undefined
+                  }
                 />
               </View>
             )
@@ -90,6 +100,7 @@ export default function GroupConversation() {
           </Pressable>
         </View>
       ) : null}
+      {moderation.element}
     </View>
   )
 }

@@ -19,6 +19,7 @@ import { updateHeld } from '../src/updateHold'
 import { applyDirection, isRtl, t } from '../src/i18n'
 import { checkShare, currentShare, onShareArrived } from '../src/share'
 import { takeFriend, takeInvite } from '../src/pendingInvite'
+import { usePrimeLaunchModeration } from '../src/launchModeration'
 import { appTimeZoneRevision, setAppTimeZone } from '../src/timeZone'
 
 // Arabic lays out right to left; set before the first screen draws.
@@ -106,10 +107,13 @@ function RootStack() {
     const friend = takeFriend()
     if (friend) router.push({ pathname: '/friend', params: { id: friend } })
   }, [status])
+  // For whoever is signed in, at the start and each sign-in: the community rules answer (someone
+  // who agreed on another device is not asked again) and the people they blocked.
+  usePrimeLaunchModeration()
   if (status === 'loading') return <View style={{ flex: 1, backgroundColor: p.bg }} />
   const signedIn = status === 'signedIn'
   const backFallback = (routeName: string): '/' | '/settings' | '/groups' | '/sessions' | '/bots' => {
-    if (routeName === 'chat-background') return '/settings'
+    if (routeName === 'chat-background' || routeName === 'blocked') return '/settings'
     if (routeName.startsWith('group')) return '/groups'
     if (routeName === 'chat-files') return '/sessions'
     if (routeName === 'bot/[key]' || routeName === 'add-friend' || routeName === 'friend-requests') return '/bots'
@@ -167,6 +171,7 @@ function RootStack() {
           <Stack.Screen name="group-conversation/[id]" options={{ headerShown: true, title: t('conv.readTitle') }} />
           <Stack.Screen name="bot/[key]" options={{ headerShown: !desktopRail, title: t('nav.bot') }} />
           <Stack.Screen name="chat-background" options={{ headerShown: !desktopRail, title: t('wall.title') }} />
+          <Stack.Screen name="blocked" options={{ headerShown: !desktopRail, title: t('block.title') }} />
           <Stack.Screen name="settings" options={{ headerShown: !desktopRail, title: t('common.settings') }} />
           <Stack.Screen name="share" options={{ presentation: 'modal', headerShown: true, title: t('share.title') }} />
         </Stack.Protected>

@@ -9,6 +9,7 @@ import { usePalette } from '../src/theme'
 import { Banner, SmallButton } from '../src/ui'
 import type { InvitePreview } from '../src/types'
 import { t, tn } from '../src/i18n'
+import { useLaunchTerms } from '../src/launchModeration'
 
 /**
  * Joining a group someone invited me into (tellsquad://join?code=.., or the
@@ -24,6 +25,7 @@ export default function JoinScreen() {
   const [invite, setInvite] = useState<InvitePreview | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const terms = useLaunchTerms()
   // A failed look-up that asking again may fix (no connection): Try again asks again.
   const [canRetry, setCanRetry] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -52,6 +54,9 @@ export default function JoinScreen() {
 
   const join = async () => {
     if (!code) return
+    // Joining puts me in a room with other people: the community rules come first (agreed once;
+    // until then they open instead, and Join is tapped again).
+    if (!terms.allowed()) return
     setBusy(true)
     setError(null)
     try {
@@ -139,6 +144,7 @@ export default function JoinScreen() {
         style={{ alignItems: 'center', paddingVertical: 12, marginRight: 0 }}
       />
       <Text style={{ color: p.secondary, fontSize: 13, marginTop: 12 }}>{t('join.free', { owner: invite.ownerName })}</Text>
+      {terms.element}
     </ScrollView>
   )
 }

@@ -6,12 +6,13 @@ import Ionicons from '@expo/vector-icons/Ionicons'
 import { useAuth } from '../src/auth'
 import { errorMessage, useLoad } from '../src/hooks'
 import { handleLine, PersonAvatar, useFriends } from '../src/friendsUi'
-import { clearSendTo, pendingSendTo, sendToChat } from '../src/sendTo'
+import { clearSendTo, pendingSendTo, SendToAccountChanged, sendToChat } from '../src/sendTo'
 import type { SaveParts } from '../src/saveToSaved'
 import { usePalette } from '../src/theme'
 import { toast } from '../src/toast'
 import { Banner, GroupAvatar } from '../src/ui'
 import { t } from '../src/i18n'
+import { useLaunchTerms } from '../src/launchModeration'
 
 type Target = { groupId: string; name: string }
 
@@ -29,9 +30,16 @@ export default function SendTo() {
   useEffect(() => () => clearSendTo(), [])
 
   const close = () => (router.canGoBack() ? router.back() : router.replace('/'))
+  const terms = useLaunchTerms()
 
   const send = async (to: Target) => {
     if (!what || sending) return
+    // Forwarding reaches other people: the community rules come first (agreed once; until then
+    // they open instead, and the chat is tapped again).
+    if (!terms.allowed()) return
+    // The account that agreed is the one it goes as: a sign-out or switch while it downloads or
+    // waits for the bots stops it.
+    const asOf = api.session()
     setSending(to.groupId)
     try {
       let parts = left.current.get(to.groupId)
@@ -39,11 +47,12 @@ export default function SendTo() {
         parts = { text: what.parts.text, files: [...what.parts.files] }
         left.current.set(to.groupId, parts)
       }
-      const r = await sendToChat(api, mediaHeaders(), to.groupId, parts, what.from)
+      const r = await sendToChat(api, mediaHeaders(), to.groupId, parts, what.from, asOf)
       if (r.failed.length) toast(`${t('sendTo.someFailed')}: ${r.failed.join(', ')}`)
       else toast(t('sendTo.sent', { name: to.name }))
       close()
     } catch (e) {
+      if (e instanceof SendToAccountChanged || !asOf.current()) return
       setSending(null)
       toast(`${t('sendTo.failed')}: ${errorMessage(e)}`)
     }
@@ -124,6 +133,7 @@ export default function SendTo() {
         </View>
       ) : null}
       <View style={{ height: 32 }} />
+      {terms.element}
     </ScrollView>
   )
 }

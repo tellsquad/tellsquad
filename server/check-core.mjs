@@ -346,3 +346,91 @@ test('a failing created() hook, sync or async, never breaks sign-in or the proce
   assert.deepEqual(seen, ['async-hook@example.org'])
   assert.deepEqual(stray, [])
 })
+
+test('owned bot access starts empty, follows bots only and never upgrades an old connection', async (t) => {
+  const { app, call, user } = fixture(t)
+  const owner = await user('owner@example.org')
+  const other = await user('elsewhere@example.org')
+  const foreign = await call('create', { kind: 'bot', title: 'Private' }, other)
+  const direct = await call('create', { kind: 'direct', title: 'Human' }, owner)
+  const data = { scopeVersion: 3, label: 'Agent', allBots: true, chats: [], write: true }
+  for (const patch of [{ scopeVersion: 2 }, { chats: [direct.room] }, { allBots: 'true' }, { sendChats: [] }])
+    await call('addAgent', { ...data, ...patch }, owner, 400)
+  const rw = await call('addAgent', data, owner)
+  const ro = await call('addAgent', { ...data, write: false }, owner)
+  const legacy = await call('addAgent', { label: 'Legacy', chats: [direct.room], write: true }, owner)
+  const list = await call('agents', { scopeVersion: 3 }, owner)
+  assert.equal(list.scopeVersion, 3)
+  assert.equal(list.agents.find((a) => a.id === rw.id).allBots, true)
+  assert.equal(list.agents.find((a) => a.id === legacy.id).allBots, undefined)
+  async function rpc(key, name, args = {}) {
+    const res = await app.handleMcp(
+      new Request(url + '/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: name ? 'tools/call' : 'tools/list',
+          params: { name, arguments: args },
+        }),
+      }),
+      '127.0.0.1',
+    )
+    const { result, error } = await res.json()
+    if (error || result.isError) return null
+    return name ? JSON.parse(result.content[0].text) : result.tools.map((t) => t.name)
+  }
+  assert.deepEqual(await rpc(rw.key, 'list_chats'), [])
+  assert.ok((await rpc(rw.key)).includes('create_bot'))
+  for (const restricted of [ro, legacy]) {
+    assert.ok(!(await rpc(restricted.key)).includes('create_bot'))
+    assert.equal(await rpc(restricted.key, 'create_bot', { name: 'No' }), null)
+  }
+  for (const chat of [direct.room, foreign.room]) {
+    assert.equal(await rpc(rw.key, 'read_messages', { chat }), null)
+    assert.equal(await rpc(rw.key, 'send_message', { chat, text: 'No' }), null)
+    assert.equal(await rpc(rw.key, 'post_alert', { chat, text: 'No' }), null)
+    assert.equal(await rpc(rw.key, 'rename_bot', { chat, name: 'No' }), null)
+  }
+  assert.equal(await rpc(rw.key, 'create_bot', { name: 'No', owner: other }), null)
+  const bot = await rpc(rw.key, 'create_bot', { name: 'Updates' })
+  assert.deepEqual(bot, { id: bot.id, title: 'Updates', kind: 'bot', canSend: true })
+  const chat = bot.id
+  await rpc(rw.key, 'rename_bot', { chat, name: 'Reports' })
+  assert.deepEqual(await rpc(ro.key, 'list_chats'), [{ ...bot, title: 'Reports', canSend: false }])
+  assert.equal(await rpc(ro.key, 'post_alert', { chat, text: 'No' }), null)
+  assert.equal(await rpc(legacy.key, 'send_message', { chat, text: 'No' }), null)
+  assert.deepEqual(await rpc(rw.key, 'post_alert', { chat, text: 'Finished' }), { sent: true })
+  assert.equal((await rpc(ro.key, 'read_messages', { chat }))[0].author, 'bot')
+  assert.deepEqual(await rpc(rw.key, 'send_message', { chat, text: 'Status?' }), { sent: true })
+  await call('leave', { room: chat }, owner)
+  assert.equal(await rpc(rw.key, 'read_messages', { chat }), null)
+  const later = await call('create', { kind: 'bot', title: 'Later' }, owner)
+  assert.equal((await rpc(rw.key, 'list_chats'))[0].id, later.room)
+  await call('revokeAgent', { id: rw.id }, owner)
+  assert.equal(app.agents.lookup(rw.key), null)
+})
+
+test('bot scope survives pairing and remains revocable on earlier clients', async (t) => {
+  const { app, call, user } = fixture(t)
+  const owner = await user('owner@example.org')
+  const capable = await call('agents', { scopeVersion: 2, supportsAllBots: true }, owner)
+  assert.equal(capable.scopeVersion, 3)
+  const data = { scopeVersion: 3, label: 'Agent', allBots: true, chats: [], write: true, pair: true }
+  const agent = await call('addAgent', data, owner)
+  assert.equal(app.agents.pending('pin', agent.pin).allBots, true)
+  const code = app.agents.approve(agent.pin, 'binding')
+  assert.equal(app.agents.pending('code', code).allBots, true)
+  const { access_token } = app.agents.redeem(code, 'binding', 'client')
+  assert.equal(app.agents.lookup(agent.key), null)
+  assert.equal(app.agents.lookup(access_token).allBots, true)
+  const older = await call('agents', { scopeVersion: 2 }, owner)
+  for (const response of [older, await call('agents', {}, owner)]) {
+    assert.equal(response.agents[0].label, 'Manage all my bots · Agent')
+    assert.match(response.agents[0].chats[0], /create, rename, post alerts, send messages and add supported sub-bots/)
+    assert.ok(response.agents[0].chats[0].length <= 160)
+  }
+  await call('revokeAgent', { id: older.agents[0].id }, owner)
+  assert.equal(app.agents.lookup(access_token), null)
+})

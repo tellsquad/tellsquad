@@ -4,6 +4,7 @@ import { readCache, writeCache } from './cache'
 import { API_BASE_URL } from './config'
 import { t } from './i18n'
 import { effectiveTimeZone } from './timeZone'
+import { IS_PLAY_BUILD } from './distribution'
 
 /*
  * "Stay connected for notifications" (Android). Where Google push does not reach (mainland
@@ -15,8 +16,8 @@ import { effectiveTimeZone } from './timeZone'
 const CHOICE_KEY = 'keepalive-on'
 const CHINA_ZONES = /^(Asia\/(Shanghai|Chongqing|Chungking|Harbin|Urumqi|Kashgar)|PRC)$/
 
-/** The APK has the service (Android 0.6.0 and later). */
-export const keepaliveAvailable = Platform.OS === 'android' && !!InboxKeepalive
+/** The APK has the service (Android 0.6.0 and later). The Google Play build has none (src/distribution.ts). */
+export const keepaliveAvailable = Platform.OS === 'android' && !!InboxKeepalive && !IS_PLAY_BUILD
 
 /** On unless chosen otherwise, where Google push cannot be counted on. */
 export function keepaliveDefault(pushFailed: boolean, zone: string | null = effectiveTimeZone()): boolean {

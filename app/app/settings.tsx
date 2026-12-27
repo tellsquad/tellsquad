@@ -73,6 +73,11 @@ export default function Settings() {
           <Text style={{ color: p.text, fontSize: 15.5, flex: 1, marginHorizontal: 12 }}>{t('mcp.title')}</Text>
           <Ionicons name="chevron-forward" size={17} color={p.secondary} />
         </Pressable>
+        <Pressable accessibilityRole="button" onPress={() => router.push('/blocked')} style={[styles.linkRow, { borderTopColor: p.border, borderTopWidth: StyleSheet.hairlineWidth }]}>
+          <Ionicons name="ban-outline" size={19} color={p.primary} />
+          <Text style={{ color: p.text, fontSize: 15.5, flex: 1, marginHorizontal: 12 }}>{t('block.title')}</Text>
+          <Ionicons name="chevron-forward" size={17} color={p.secondary} />
+        </Pressable>
         {agents && <AgentConnections source={{ api }} close={() => setAgents(false)} />}
       </View>
     </>
@@ -208,6 +213,8 @@ const ABOUT_LINKS: { label: MessageKey; url: string; icon: React.ComponentProps<
   { label: 'settings.linkEmail', url: 'mailto:support@openclawlaunch.com', icon: 'mail-outline' },
   { label: 'settings.linkPrivacy', url: '/privacy', icon: 'shield-checkmark-outline' },
   { label: 'settings.linkTerms', url: '/terms', icon: 'document-text-outline' },
+  // The website's Settings page holds Delete account (Google Play requires a way in from the app).
+  { label: 'settings.linkDeleteAccount', url: '/settings', icon: 'trash-outline' },
 ]
 
 function AppVersionRow() {

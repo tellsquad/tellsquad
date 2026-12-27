@@ -12,6 +12,7 @@ import { usePalette } from '../src/theme'
 import { toast } from '../src/toast'
 import { Banner, SmallButton } from '../src/ui'
 import { t } from '../src/i18n'
+import { useLaunchTerms } from '../src/launchModeration'
 
 const cleanId = (raw: string) => raw.trim().replace(/^@/, '').toLowerCase()
 
@@ -21,6 +22,7 @@ const cleanId = (raw: string) => raw.trim().replace(/^@/, '').toLowerCase()
  */
 export default function AddFriend() {
   const api = useApi()
+  const terms = useLaunchTerms()
   const p = usePalette()
   const { data, error, reload, unavailable } = useFriends()
   const me = data?.me ?? null
@@ -53,6 +55,8 @@ export default function AddFriend() {
       setEditError(t('friends.badId'))
       return
     }
+    // My ID is what other people see and look me up by: the community rules first.
+    if (!terms.allowed()) return
     setSaving(true)
     setEditError(null)
     try {
@@ -130,6 +134,7 @@ export default function AddFriend() {
           <Text style={{ color: p.secondary, fontSize: 15 }}>{unavailable ? t('friends.unavailable') : error ? t('friends.failed') : t('common.loading')}</Text>
         )}
       </View>
+      {terms.element}
     </ScrollView>
   )
 }

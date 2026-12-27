@@ -14,6 +14,9 @@ import { highlightParts } from './sessionList'
 import { usePalette } from './theme'
 import type { ChatMessage, GroupMember, GroupMessage } from './types'
 import { SmallButton } from './ui'
+import { useLaunchModeration } from './launchModeration'
+import { ToastInModal } from './NoticeHost'
+import { reportableLine } from './moderation'
 
 type SearchMessage = ChatMessage | GroupMessage
 type SearchResult = { query: string; messages: SearchMessage[]; error?: string }
@@ -49,6 +52,13 @@ export function ChatSearch({ chatKey, session, groupId, conversationId, members,
   const [opened, setOpened] = useState<SearchMessage | null>(null)
   const query = text.trim()
   const current = result?.query === query ? result : null
+  // Report and Block on a found line of someone else's, as in the chat (its own sheets, inside
+  // this one): only the writer the server stored, and the block names the line.
+  const moderation = useLaunchModeration()
+  const lineOptions = (m: SearchMessage) =>
+    groupId !== undefined && 'speakerKind' in m && reportableLine(m, isMine(m)) && m.authorUserId
+      ? moderation.options({ userId: m.authorUserId, name: m.speakerName }, { groupId, messageId: m.id })
+      : undefined
   const back = () => opened ? setOpened(null) : onClose()
 
   const mine = (m: SearchMessage) => 'speakerKind' in m ? isMine(m) : m.role === 'user'
@@ -103,7 +113,7 @@ export function ChatSearch({ chatKey, session, groupId, conversationId, members,
                 <Text style={[styles.date, { color: p.secondary }]}>{dayLabel(opened.createdAt)}</Text>
                 <Bubble galleryId={opened.id} mine={mine(opened)} humanReply={'speakerKind' in opened && opened.speakerKind === 'user'} text={opened.content} attachmentName={opened.attachmentName}
                   attachmentUrl={opened.attachmentUrl} fileGroup={groupId} chatKey={openedKey?.startsWith('instance:') ? openedKey : undefined}
-                  time={time(opened)} saveFrom={name} />
+                  time={time(opened)} saveFrom={name} moderationOptions={lineOptions(opened)} />
               </ScrollView>
             ) : query ? (
               <FlatList keyboardShouldPersistTaps="handled" data={current?.messages ?? []} keyExtractor={m => m.id}
@@ -133,6 +143,9 @@ export function ChatSearch({ chatKey, session, groupId, conversationId, members,
           </View>
         </KeyboardAvoidingView>
       </SafeAreaView>
+      {moderation.element}
+      {/* A failed block or report, or "reported but not blocked", is said here, not behind this sheet. */}
+      <ToastInModal />
     </Modal>
   )
 }

@@ -34,6 +34,7 @@ import { usePalette } from '../../src/theme'
 import { Banner, FilterChip } from '../../src/ui'
 import { formatDate, t, tn } from '../../src/i18n'
 import type { FileBotFile, PickedFile } from '../../src/types'
+import { useLaunchTerms } from '../../src/launchModeration'
 
 const KIND_COLORS: Record<string, string> = { PDF: '#dc2626', ZIP: '#7c3aed', DOCX: '#2563eb', XLSX: '#15803d', CSV: '#15803d' }
 
@@ -53,6 +54,8 @@ export default function SavedChatScreen() {
   const { api, mediaHeaders } = useAuth()
   const p = usePalette()
   const now = useNow()
+  // A link anyone can open: the community rules first. Opening or saving a file myself is not a share.
+  const terms = useLaunchTerms()
   const bots = useLoad(() => api.fileBots(), { cacheKey: 'file-bots' })
   const bot = bots.data?.fileBots.find((b) => b.id === id)
   const items = useLoad(() => api.fileBotFiles(id), { cacheKey: `file-bot-files:${id}` })
@@ -312,6 +315,7 @@ export default function SavedChatScreen() {
 
   const copyLink = (f: FileBotFile, days: 1 | 7 | 30) =>
     act(async () => {
+      if (!terms.allowed()) return
       setBusy(t('files.makingLink'))
       try {
         const link = await whileStarting(() => api.fileBotLink(id, f.id, days), waking)
@@ -638,6 +642,7 @@ export default function SavedChatScreen() {
           })()
         }}
       />
+      {terms.element}
     </SafeAreaView>
   )
 }

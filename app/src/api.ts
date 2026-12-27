@@ -1,4 +1,5 @@
-import type { FriendsList, FriendState, PersonCard } from './types'
+import type { BlockedPerson, FriendsList, FriendState, PersonCard } from './types'
+import { launchReportBody, type ReportReason } from './moderation'
 import type { AlertFilter, AlertList, BotList, ChatFile, ChatTranscript, CreatedInboxBot, FileBot, FileBotFile, GroupCheck, GroupConversation, GroupListItem, GroupMessage, GroupPerson, GroupTranscript, InvitePreview, Me, PickedFile, PushRule, QuietSettings, SendChatResult, SessionItem, SourceType } from './types'
 import { Platform } from 'react-native'
 import { uploadTimeoutMs } from './pickFile'
@@ -519,17 +520,19 @@ export function createApi(opts: ApiOptions) {
      * `queued`: the bots were busy, so the server keeps the line and starts it when they finish,
      * even with the phone off (servers from 2026-11-21; older ones answer 409 as before).
      */
-    sendGroup: (id: string, text: string, sendId?: string) =>
-      request<{ turnId?: string; noBots?: boolean; queued?: boolean; messageId?: string; replayed?: boolean }>('POST', `/api/mobile/groups/${enc(id)}/messages`, { text, queue: true, ...(sendId ? { sendId } : {}) }),
+    sendGroup: (id: string, text: string, sendId?: string, now = false) =>
+      request<{ turnId?: string; noBots?: boolean; queued?: boolean; messageId?: string; replayed?: boolean }>('POST', `/api/mobile/groups/${enc(id)}/messages${now ? '?now=1' : ''}`, { text, queue: !now, ...(sendId ? { sendId } : {}) }),
     /** Take back a line still waiting on the server for the bots. */
     /** DELETE /api/mobile/groups/<id>/messages/<messageId> — withdraw my own sent message (409 while the bots answer it). */
     withdrawGroupLine: (id: string, messageId: string) =>
       request<{ ok: true }>('DELETE', `/api/mobile/groups/${enc(id)}/messages/${enc(messageId)}`),
+    sendQueuedGroupNow: (id: string, messageId: string) =>
+      request<{ turnId: string }>('POST', `/api/mobile/groups/${enc(id)}/queued/${enc(messageId)}`, {}),
     cancelQueuedGroupLine: (id: string, messageId: string) =>
       request<{ ok: true }>('DELETE', `/api/mobile/groups/${enc(id)}/queued/${enc(messageId)}`),
     /** POST /api/mobile/groups/<id>/attachments — a photo or file for the group, with an optional message. */
     /** Up to 10 files in one group message: the bots get them all in one turn. */
-    sendGroupFiles: async (id: string, files: PickedFile[], caption: string, sendId?: string) => {
+    sendGroupFiles: async (id: string, files: PickedFile[], caption: string, sendId?: string, now = false) => {
       const asOf = opts.getToken()
       const form = new FormData()
       const sizes: (number | null)[] = []
@@ -540,7 +543,7 @@ export function createApi(opts: ApiOptions) {
       assertSignedInAs(asOf)
       if (caption) form.append('message', caption)
       const size = sizes.some((n) => n === null) ? null : sizes.reduce<number>((n, f) => n + (f ?? 0), 0)
-      return request<{ turnId?: string; replayed?: boolean }>('POST', `/api/mobile/groups/${enc(id)}/attachments`, form, true, uploadTimeoutMs(size), sendId ? { 'X-Send-Id': sendId } : undefined)
+      return request<{ turnId?: string; replayed?: boolean }>('POST', `/api/mobile/groups/${enc(id)}/attachments${now ? '?now=1' : ''}`, form, true, uploadTimeoutMs(size), sendId ? { 'X-Send-Id': sendId } : undefined)
     },
     /** Ask for every receipt before treating any absent ID as missing. */
     sendStatuses: async (target: { chat: string } | { group: string }, ids: string[]) => {
@@ -627,7 +630,9 @@ export function createApi(opts: ApiOptions) {
 
     /** My Bot Inbox ID and link, my friends and the requests waiting (servers from 2026-11-21). */
     friends: () => request<FriendsList>('GET', '/api/mobile/friends'),
-    lookupFriend: (handle: string) => request<{ person: PersonCard; state: FriendState }>('GET', `/api/mobile/friends/lookup?id=${enc(handle)}`),
+    /** blockedByMe: I blocked them (absent otherwise; it never says whether they blocked me). */
+    lookupFriend: (handle: string) =>
+      request<{ person: PersonCard; state: FriendState; blockedByMe?: boolean }>('GET', `/api/mobile/friends/lookup?id=${enc(handle)}`),
     /** 'accepted': they had asked me first, so we are friends now; 'friends': we already were. */
     addFriend: (handle: string) =>
       request<{ status: 'sent' | 'friends' | 'accepted'; person: PersonCard; groupId: string | null }>('POST', '/api/mobile/friends', { handle }),
@@ -641,6 +646,25 @@ export function createApi(opts: ApiOptions) {
     addFriendToGroup: (groupId: string, userId: string) =>
       request<{ ok: true; alreadyIn: boolean }>('POST', `/api/mobile/groups/${enc(groupId)}/people`, { userId }),
     joinInvite: (code: string) => request<{ groupId: string; alreadyIn: boolean }>('POST', `/api/mobile/invites/${enc(code)}`),
+
+    /** People I blocked, newest first (servers from 2026-12-26; older ones answer 404). */
+    blocks: () => request<{ blocked: BlockedPerson[] }>('GET', '/api/mobile/blocks'),
+    /** They are not told. Ends a friendship and any waiting requests; unblocking restores neither. */
+    // With a line, the server blocks that line's writer as it stored them (works after they left).
+    block: (userId: string, line?: { groupId: string; messageId: string }) =>
+      request<{ ok: true }>('POST', '/api/mobile/blocks', line ? { userId, groupId: line.groupId, messageId: line.messageId } : { userId }),
+    unblock: (userId: string) => request<{ ok: true }>('DELETE', `/api/mobile/blocks/${enc(userId)}`),
+    /**
+     * A message (the server takes its author and text from its own copy) or a person. With
+     * alsoBlock, `blocked` says whether the block was made too.
+     */
+    report: (
+      target: { groupId: string; messageId: string } | { userId: string },
+      choice: { reason: ReportReason; note?: string; alsoBlock: boolean },
+    ) => request<{ ok: true; blocked?: boolean }>('POST', '/api/mobile/reports', launchReportBody(target, choice)),
+    /** The community rules version this account accepted, or null. */
+    termsVersion: () => request<{ version: string | null }>('GET', '/api/mobile/me/terms'),
+    acceptTerms: (version: string) => request<{ ok: true; version: string }>('POST', '/api/mobile/me/terms', { version }),
 
     alerts: (filter: AlertFilter = 'all', before?: string) =>
       request<AlertList>('GET', `/api/mobile/alerts?filter=${filter}${before ? `&before=${enc(before)}` : ''}`),

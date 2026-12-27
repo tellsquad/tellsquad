@@ -20,6 +20,18 @@ if (
 ) {
   throw Error('Set PUBLIC_ORIGIN (HTTPS origin only), DATABASE (absolute path), SMTP_URL and SMTP_FROM')
 }
+// Optional public pages shown in the app's community rules. Reports stay in DATABASE; to be alerted,
+// wire policy.reported in your own host (see README, Moderation).
+const links = {}
+for (const [name, value] of [
+  ['terms', process.env.TELLSQUAD_TERMS_URL],
+  ['privacy', process.env.TELLSQUAD_PRIVACY_URL],
+])
+  if (value) {
+    if (!/^https?:\/\//i.test(value) || !URL.canParse(value))
+      throw Error('TELLSQUAD_' + name.toUpperCase() + '_URL must be an http(s) URL')
+    links[name] = value
+  }
 const smtp = nodemailer.createTransport(SMTP_URL)
 const inbox = openInbox(
   DATABASE,
@@ -37,6 +49,7 @@ const inbox = openInbox(
   },
   providers(),
   agentTools,
+  { links },
 )
 
 createServer({ requestTimeout: 15000 }, async (incoming, out) => {

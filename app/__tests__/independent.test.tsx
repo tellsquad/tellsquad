@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { Access } from '../src/IndependentInbox'
 import { account, accountKey, cloudOrigin, endpoint, request, restore, serverOrigin } from '../src/independent'
+import { TERMS_VERSION } from '../src/moderation'
 import { updateHeld } from '../src/updateHold'
 import * as store from '../src/secureStore'
 
@@ -121,6 +122,8 @@ test('a consumed direct invite is hidden on refresh', async () => {
   global.fetch = jest.fn(async (url: string, options: RequestInit) => {
     const { action } = JSON.parse(String(options.body))
     const data: Record<string, unknown> = {
+      // A server without rules or Report/Block: an invite and a send go straight out.
+      info: { protocol: 'tellsquad-1', providers: [] },
       list: { user, rooms: [{ id: room, title: 'Private', owner: user, kind: 'direct', inviteOpen: 1 }] },
       invite: { invite: invitation },
       read: { messages: [], inviteActive: !joined, inviteOpen: !joined },
@@ -148,6 +151,7 @@ test('losing membership on another device clears the open chat and reloads the l
     const { action } = JSON.parse(String(options.body))
     if (revoked && action === 'read') return { ok: false, status: 404 }
     const data: Record<string, unknown> = {
+      info: { protocol: 'tellsquad-1', providers: [] },
       list: { user, rooms: revoked ? [] : [room] },
       read: { messages: [{ seq: 1, sender: user, body: 'Private text', at: 1 }], inviteOpen: true },
       invite: { invite: 'i'.repeat(43) },
@@ -163,4 +167,109 @@ test('losing membership on another device clears the open chat and reloads the l
   expect(screen.queryByText('Private')).toBeNull()
   expect(screen.queryByText('Private text')).toBeNull()
   expect(screen.queryByText('i'.repeat(43))).toBeNull()
+})
+
+test('on a server with community rules, a new invite opens them first and does nothing else; agreed, the next tap makes it', async () => {
+  jest.mocked(store.getItemAsync).mockResolvedValueOnce(JSON.stringify({ origin: host, token }))
+  const user = '1234567812345678'
+  const room = 'r'.repeat(43)
+  const invitation = 'i'.repeat(43)
+  const fetcher = jest.fn(async (url: string, options: RequestInit) => {
+    const { action } = JSON.parse(String(options.body))
+    const data: Record<string, unknown> = {
+      info: { protocol: 'tellsquad-1', providers: [], moderation: 1 },
+      list: { user, rooms: [{ id: room, title: 'Private', owner: user, kind: 'direct', inviteOpen: 1 }], termsVersion: null },
+      read: { messages: [], inviteActive: true, inviteOpen: true },
+      blocks: { blocked: [] },
+      terms: { ok: true },
+      invite: { invite: invitation },
+    }
+    return { ok: true, url, headers: { get: () => null }, text: async () => JSON.stringify(data[action]) }
+  })
+  global.fetch = fetcher as unknown as typeof fetch
+  const sent = (action: string) => fetcher.mock.calls.map(([, o]) => JSON.parse(String(o.body))).filter((b) => b.action === action)
+  await start()
+  await fireEvent.press(await screen.findByText('Private'))
+  await act(async () => {
+    fireEvent.press(await screen.findByText('access.newInvite'))
+  })
+  await act(async () => {
+    fireEvent.press(await screen.findByLabelText('terms.agree'))
+  })
+  expect(sent('terms')).toEqual([expect.objectContaining({ action: 'terms', version: TERMS_VERSION })])
+  await waitFor(() => expect(screen.queryByLabelText('terms.agree')).toBeNull())
+  expect(sent('invite')).toHaveLength(0)
+  await act(async () => {
+    fireEvent.press(screen.getByText('access.newInvite'))
+  })
+  expect(await screen.findByText(invitation)).toBeTruthy()
+  expect(sent('invite')).toHaveLength(1)
+})
+
+test('losing a room while its Report/Block menu is open: the next room opens without it', async () => {
+  jest.mocked(store.getItemAsync).mockResolvedValueOnce(JSON.stringify({ origin: host, token }))
+  const user = '1234567812345678'
+  const bob = '8765432187654321'
+  const alpha = { id: 'a'.repeat(43), title: 'Alpha', owner: bob, kind: 'group', inviteOpen: 0 }
+  const beta = { id: 'b'.repeat(43), title: 'Beta', owner: bob, kind: 'group', inviteOpen: 0 }
+  let revoked = false
+  global.fetch = jest.fn(async (url: string, options: RequestInit) => {
+    const { action, room } = JSON.parse(String(options.body))
+    if (revoked && action === 'read' && room === alpha.id) return { ok: false, status: 404 }
+    const data: Record<string, unknown> = {
+      info: { protocol: 'tellsquad-1', providers: [], moderation: 1 },
+      list: { user, rooms: revoked ? [beta] : [alpha, beta], termsVersion: TERMS_VERSION },
+      read: {
+        messages: room === alpha.id ? [{ seq: 1, sender: bob, body: 'Old words', at: 1 }] : [{ seq: 1, sender: bob, body: 'Beta words', at: 1 }],
+        inviteOpen: false,
+        members: [user, bob],
+      },
+      blocks: { blocked: [] },
+    }
+    return { ok: true, url, headers: { get: () => null }, text: async () => JSON.stringify(data[action]) }
+  }) as unknown as typeof fetch
+  await start()
+  await fireEvent.press(await screen.findByText('Alpha'))
+  await act(async () => {
+    fireEvent(await screen.findByText('Old words'), 'longPress')
+  })
+  expect(await screen.findByText('report.message')).toBeTruthy()
+  // Removed from Alpha on another device: the next poll closes it.
+  revoked = true
+  await waitFor(() => expect(screen.queryByText('Old words')).toBeNull(), { timeout: 8000 })
+  await fireEvent.press(await screen.findByText('Beta'))
+  expect(await screen.findByText('Beta words')).toBeTruthy()
+  expect(screen.queryByText('report.message')).toBeNull()
+}, 20000)
+
+test('an unblock the server made shows at once, even when the list asked for after it fails', async () => {
+  jest.mocked(store.getItemAsync).mockResolvedValueOnce(JSON.stringify({ origin: host, token }))
+  const user = '1234567812345678'
+  const bob = '8765432187654321'
+  let listDown = false
+  const fetcher = jest.fn(async (url: string, options: RequestInit) => {
+    const { action } = JSON.parse(String(options.body))
+    if (listDown && action === 'blocks') return { ok: false, status: 500 }
+    const data: Record<string, unknown> = {
+      info: { protocol: 'tellsquad-1', providers: [], moderation: 1 },
+      list: { user, rooms: [], termsVersion: TERMS_VERSION },
+      blocks: { blocked: [{ person: bob, at: 1 }] },
+      unblock: { ok: true },
+    }
+    return { ok: true, url, headers: { get: () => null }, text: async () => JSON.stringify(data[action]) }
+  })
+  global.fetch = fetcher as unknown as typeof fetch
+  await start()
+  await act(async () => {
+    fireEvent.press(await screen.findByText('block.title'))
+  })
+  expect(await screen.findByText(bob)).toBeTruthy()
+  listDown = true
+  await act(async () => {
+    fireEvent.press(screen.getByText('block.unblock'))
+  })
+  // The list is asked for again after the unblock, and that fails.
+  expect(await screen.findByText('error.server')).toBeTruthy()
+  expect(fetcher.mock.calls.some(([, o]) => JSON.parse(String(o.body)).action === 'unblock')).toBe(true)
+  expect(screen.queryByText(bob)).toBeNull()
 })

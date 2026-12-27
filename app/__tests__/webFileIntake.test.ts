@@ -1,4 +1,4 @@
-import { filesFromList } from '../src/webFileIntake'
+import { chatTakesFiles, COMPOSER_FIELD_ID, filesFromList } from '../src/webFileIntake'
 
 describe('filesFromList', () => {
   const realCreate = URL.createObjectURL
@@ -28,5 +28,23 @@ describe('filesFromList', () => {
 
   it('gives an unknown type a safe default', () => {
     expect(filesFromList([file('notes', '', 5)], 1)[0].type).toBe('application/octet-stream')
+  })
+})
+
+describe('chatTakesFiles', () => {
+  it('takes a paste or drop on the page or in the composer', () => {
+    expect(chatTakesFiles(null, false)).toBe(true)
+    expect(chatTakesFiles({ tagName: 'DIV' }, false)).toBe(true)
+    expect(chatTakesFiles({ tagName: 'TEXTAREA', id: COMPOSER_FIELD_ID }, false)).toBe(true)
+  })
+  it('leaves it alone while a dialog is open (a screenshot pasted into a report note)', () => {
+    expect(chatTakesFiles({ tagName: 'TEXTAREA', id: COMPOSER_FIELD_ID }, true)).toBe(false)
+    expect(chatTakesFiles({ tagName: 'DIV' }, true)).toBe(false)
+    expect(chatTakesFiles(null, true)).toBe(false)
+  })
+  it('leaves it alone in any other field', () => {
+    expect(chatTakesFiles({ tagName: 'TEXTAREA', id: 'note' }, false)).toBe(false)
+    expect(chatTakesFiles({ tagName: 'INPUT' }, false)).toBe(false)
+    expect(chatTakesFiles({ tagName: 'DIV', isContentEditable: true }, false)).toBe(false)
   })
 })

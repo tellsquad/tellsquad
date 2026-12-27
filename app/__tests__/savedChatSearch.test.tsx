@@ -15,6 +15,11 @@ jest.mock('expo-router', () => {
 })
 jest.mock('@expo/vector-icons/Ionicons', () => () => null)
 jest.mock('@expo/vector-icons', () => ({ Ionicons: () => null }))
+// The community rules are agreed here; their gate has its own tests (publishRules).
+jest.mock('../src/launchModeration', () => ({
+  ...jest.requireActual('../src/launchModeration'),
+  useLaunchTerms: () => ({ allowed: () => true, agreedNow: () => true, element: null }),
+}))
 jest.mock('../src/auth', () => ({ useApi: () => mockApi, useAuth: () => ({ api: mockApi, mediaHeaders: () => ({}) }) }))
 const at = '2026-11-01T12:00:00Z'
 const fileBot = { id: 'files', name: 'File transfer', hostName: 'Test bot', last: { kind: 'file', text: 'newest.pdf', at }, createdAt: at }

@@ -14,7 +14,7 @@ const menu: ChatCommand[] = [
   { name: 'peek', args: '<number|name> [more]', description: 'One session', group: 'Other Codex sessions' },
 ]
 
-function Harness({ commands, initial = '', sent }: { commands?: ChatCommand[]; initial?: string; sent: string[] }) {
+function Harness({ commands, localCommands, initial = '', sent }: { commands?: ChatCommand[]; localCommands?: boolean; initial?: string; sent: string[] }) {
   const [text, setText] = useState(initial)
   return (
     <Composer
@@ -25,6 +25,7 @@ function Harness({ commands, initial = '', sent }: { commands?: ChatCommand[]; i
       onAttach={() => {}}
       placeholder="Message"
       commands={commands}
+      localCommands={localCommands}
     />
   )
 }
@@ -84,6 +85,30 @@ describe('Mac keys', () => {
     expect(sent).toEqual([])
     await key('Enter')
     expect(sent).toEqual(['/status'])
+  })
+
+  it('Tab then Enter runs a local action without turning a draft into arguments', async () => {
+    const sent: string[] = []
+    await render(<Harness commands={menu} localCommands initial="private draft" sent={sent} />)
+    await fireEvent.press(screen.getByLabelText('Commands'))
+    await key('Tab')
+    expect(field().props.value).toBe('private draft')
+    expect(sent).toEqual([])
+    await key('Enter')
+    expect(sent).toEqual(['/status'])
+    expect(field().props.value).toBe('private draft')
+  })
+
+  it('does not send a draft if the highlighted local action disappears before Enter', async () => {
+    const sent: string[] = []
+    const props = { localCommands: true, initial: 'private draft', sent }
+    const view = await render(<Harness commands={menu} {...props} />)
+    await fireEvent.press(screen.getByLabelText('Commands'))
+    await key('Tab')
+    await view.rerender(<Harness commands={menu.slice(1)} {...props} />)
+    expect((await key('Enter')).preventDefault).toHaveBeenCalled()
+    expect(sent).toEqual([])
+    expect(field().props.value).toBe('private draft')
   })
 
   it('↓ then Enter picks the highlighted row; Esc closes', async () => {

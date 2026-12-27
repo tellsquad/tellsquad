@@ -46,6 +46,8 @@ import { withReply, type ReplyTarget } from '../../src/reply'
 import { mentionHandle } from '../../src/mentions'
 import { t, tn } from '../../src/i18n'
 import { GalleryProvider } from '../../src/gallery'
+import { useBlocked, useLaunchModeration, useLaunchTerms } from '../../src/launchModeration'
+import { reportableLine } from '../../src/moderation'
 
 /** A line the server holds (local and offline copies carry other ids). */
 const isUuidLike = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
@@ -56,6 +58,13 @@ type FailedSend = GroupMessage & Checkable
 /** `files`: sent together in one turn (`file`: one, as queued by an older version). */
 type QueuedSend = GroupMessage & ReceiptCheck & { file?: PickedFile; files?: PickedFile[]; caption?: string; localUri?: string; failed?: string; conv?: string }
 
+// A failed manual send can come from anywhere in the queue, not just its head.
+function putBackQueued(queue: QueuedSend[], item: QueuedSend) {
+  const rest = queue.filter((q) => q.id !== item.id)
+  const at = rest.findIndex((q) => q.createdAt > item.createdAt)
+  rest.splice(at === -1 ? rest.length : at, 0, item)
+  return rest
+}
 const queuedFiles = (q: QueuedSend): PickedFile[] => q.files ?? (q.file ? [q.file] : [])
 
 type Outgoing = GroupMessage & { localUri: string; knownIds: Set<string>; sendId?: string }
@@ -128,7 +137,7 @@ export default function GroupScreen() {
     () =>
       onLateSend<FailedSend | QueuedSend>(`group:${id}`, (l) => {
         if (l.kind === 'failed') setFailedLocal((f) => [...f, l.item as FailedSend])
-        else setQueue((q) => [l.item as QueuedSend, ...q])
+        else setQueue((q) => putBackQueued(q, l.item as QueuedSend))
       }),
     [id],
   )
@@ -242,6 +251,7 @@ export default function GroupScreen() {
         if (interrupted.length || (queueIds.size && statuses)) {
           const closed = t('group.closedMidSend')
           const settleQueue = (q: QueuedSend[]) => recoverQueue(q, interrupted, queueIds, statuses, closed, queriedAt)
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
           // Saved now, before the notes go.
           if (!writeCache(`gqueue:${id}`, settleQueue(queueNow.current))) savedAll = false
           setQueue(settleQueue)
@@ -304,6 +314,7 @@ export default function GroupScreen() {
   const requeue = (item: QueuedSend, e: unknown, text?: string) => {
     // In doubt is not busy: it waits for the person, never for an automatic retry.
     const busy = e instanceof ApiError && e.status === 409 && e.code !== 'send_in_doubt'
+    if (e instanceof ApiError && e.code === 'parallel_limit') toast(errorMessage(e))
     if (busy) {
       // Someone else's turn is running: wait for it, polling fast, instead of trying again at once.
       armStarting()
@@ -313,8 +324,8 @@ export default function GroupScreen() {
     const back = { ...item, failed: busy ? undefined : (text ?? errorMessage(e)), doubt: unsure && !!item.sendId, recheckComplete: !unsure }
     if (mounted.current) {
       // Saved now, not on the next render: the note of its upload ends right after this.
-      const saved = writeCache(`gqueue:${id}`, [back, ...(readCache<QueuedSend[]>(`gqueue:${id}`) ?? []).filter((x) => x.id !== back.id)])
-      setQueue((q) => [back, ...q.filter((x) => x.id !== back.id)])
+      const saved = writeCache(`gqueue:${id}`, putBackQueued(readCache<QueuedSend[]>(`gqueue:${id}`) ?? [], back))
+      setQueue((q) => putBackQueued(q, back))
       return saved
     }
     return lateQueue(back)
@@ -324,13 +335,13 @@ export default function GroupScreen() {
     item = { ...item, doubt: !!item.sendId && (item.doubt || false) }
     // Handed to a reopened screen it is saved on its next render, so it counts as not saved yet.
     if (deliverLateSend(`group:${id}`, { kind: 'queued', item })) return false
-    return writeCache(`gqueue:${id}`, [item, ...(readCache<QueuedSend[]>(`gqueue:${id}`) ?? []).filter((x) => x.id !== item.id)])
+    return writeCache(`gqueue:${id}`, putBackQueued(readCache<QueuedSend[]>(`gqueue:${id}`) ?? [], item))
   }
 
   // Translated here: inside sendTextNow `t` is the text being sent.
   const unconfirmedText = t('group.unconfirmed')
   // `sendId`: a retry or a queued line going out again keeps the id it had, so the server sends it once.
-  const sendTextNow = async (t: string, queued?: QueuedSend, sendId: string = queued?.sendId ?? newSendId()) => {
+  const sendTextNow = async (t: string, queued?: QueuedSend, sendId: string = queued?.sendId ?? newSendId(), immediate = false) => {
     if (!t || sending) return
     setSending(true)
     const seen = new Set((data?.messages ?? []).map((m) => m.id))
@@ -340,7 +351,7 @@ export default function GroupScreen() {
     addInFlight(flightKey, line.id, line)
     const { localUri: _uri, knownIds: _known, ...savedLine } = line
     const failed: FailedSend = { ...savedLine, status: 'error', seen: [...seen] }
-    journalStart(`group:${id}`, line.id, { ...failed, conv: conversationId ?? undefined, queueId: queued?.id ?? null })
+    journalStart(`group:${id}`, line.id, { ...failed, createdAt: queued?.createdAt ?? failed.createdAt, conv: conversationId ?? undefined, queueId: queued?.id ?? null })
     let saved = true
     // Taken by the server: kept on the list (no longer holding the queue) until a load shows its copy.
     let took = false
@@ -369,7 +380,7 @@ export default function GroupScreen() {
       setError(msg)
     }
     try {
-      const r = await api.sendGroup(id, t, sendId)
+      const r = await api.sendGroup(id, t, sendId, immediate)
       if (r.replayed) {
         // Sent before (its answer was lost): the line is already in the group, so no second bubble for it.
         took = true
@@ -475,7 +486,7 @@ export default function GroupScreen() {
 
   // Held until it settles, even if the screen closes meanwhile (no update restart mid-send).
   const sendFile = (...args: Parameters<typeof sendFileNow>) => withUpdateHold(() => sendFileNow(...args))
-  const sendFileNow = async (files: PickedFile[], caption: string, queued?: QueuedSend, sendId: string = queued?.sendId ?? newSendId()) => {
+  const sendFileNow = async (files: PickedFile[], caption: string, queued?: QueuedSend, sendId: string = queued?.sendId ?? newSendId(), immediate = false) => {
     // The notice is about the draft: a queued send from earlier leaves it.
     if (!queued) setNotice(null)
     setSending(true)
@@ -513,7 +524,7 @@ export default function GroupScreen() {
     // The account these files go as (the call below takes the same sign-in, with nothing awaited between).
     const asOf = api.session()
     try {
-      const r = await api.sendGroupFiles(id, files, caption, sendId)
+      const r = await api.sendGroupFiles(id, files, caption, sendId, immediate)
       took = true
       if (r.replayed) {
         // Sent before (its answer was lost): already in the group, so no second copy on screen.
@@ -650,6 +661,10 @@ export default function GroupScreen() {
     const typed = text.trim()
     const quoted = (body: string) => (replyTo ? withReply(replyTo, body) : body)
     if (!pending.length && !typed) return
+    if (!pending.length && !replyTo && runGroupCommand(typed)) return
+    // Nothing reaches the group before the community rules are agreed: they open instead, and the
+    // message stays as it is until Send is tapped again.
+    if (!terms.allowed()) return
     // The group takes one message at a time: while the bots answer (or one is sending),
     // the message waits its turn instead of the Send button turning into Stop.
     // A line still going from an earlier visit to this chat counts as sending too.
@@ -702,16 +717,54 @@ export default function GroupScreen() {
     setQueue((q) => [...q, ...items])
   }, [id])
 
+  const dispatching = useRef(false)
+  const dispatchQueued = (next: QueuedSend, immediate = false) => {
+    if (dispatching.current || !queueNow.current.includes(next)) return
+    // Not agreed to the community rules (a line queued before they were asked): never sent, so
+    // nothing to reconcile. It stays first, with its Retry, which asks for them.
+    if (!terms.agreedNow()) {
+      setQueue((items) =>
+        items.map((q) => (q === next ? { ...q, failed: t('terms.needed'), doubt: false, checked: undefined, checkAfter: undefined, recheckComplete: true } : q)),
+      )
+      return
+    }
+    queueNow.current = queueNow.current.filter((q) => q !== next)
+    setQueue((items) => items.filter((q) => q !== next))
+    if (tooOldToRetry(next.sendId)) return
+    const files = queuedFiles(next)
+    dispatching.current = true
+    const sent = files.length
+      ? sendFile(files, next.caption ?? (next.content === next.attachmentName ? '' : next.content), next, next.sendId, immediate)
+      : sendText(next.content, next, next.sendId, immediate)
+    void sent.finally(() => { dispatching.current = false })
+  }
+  const promoting = useRef(false)
+  const sendNow = async (item: GroupMessage) => {
+    if (promoting.current || !polled || sending || goingOut || resetting || continuing) return
+    if (item.status !== 'queued') {
+      const next = queueNow.current.find((q) => q.id === item.id)
+      if (next && !next.failed && !waitForReceipt(next) && terms.allowed()) dispatchQueued(next, true)
+      return
+    }
+    promoting.current = true
+    setSending(true)
+    try {
+      await api.sendQueuedGroupNow(id, item.id)
+    } catch (e) {
+      toast(errorMessage(e))
+    } finally {
+      promoting.current = false
+      setSending(false)
+      void load()
+    }
+  }
+  const canSendNow = polled && !sending && !goingOut && !resetting && !continuing
+
   // The next queued message goes once the bots are done.
   // A message that failed stays first, with a retry, and holds the rest back so the order stays.
   useEffect(() => {
     if (!polled || sending || goingOut > 0 || running || resetting || continuing || queue.length === 0 || queue[0].failed) return
-    const [next, ...rest] = queue
-    setQueue(rest)
-    if (tooOldToRetry(next.sendId)) return
-    const files = queuedFiles(next)
-    if (files.length) void sendFile(files, next.caption ?? (next.content === next.attachmentName ? '' : next.content), next)
-    else void sendText(next.content, next)
+    dispatchQueued(queue[0])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [polled, sending, goingOut, running, resetting, continuing, queue])
 
@@ -756,6 +809,7 @@ export default function GroupScreen() {
     if (waitForReceipt(m)) return
     // Said, not ignored: a tap that does nothing reads as a broken button.
     if (sending || goingOut > 0 || running) return toast(t('group.retryBusy'))
+    if (!terms.allowed()) return
     setFailedLocal((f) => f.filter((x) => x.id !== m.id))
     // Too old for the server to still know it: offered no more (it may be a second copy).
     if (tooOldToRetry(m.sendId)) return
@@ -863,6 +917,9 @@ export default function GroupScreen() {
   const profile = data?.group.friend
   const friend = profile ? { ...profile, name: profile.nickname ?? profile.name } : friendHint
   const [friendMenu, setFriendMenu] = useState<'main' | 'groups' | 'remove' | 'rename' | null>(null)
+  // Report and Block; a block ends the friendship, so the chat reloads as read-only.
+  const moderation = useLaunchModeration(() => void load())
+  const terms = useLaunchTerms()
   const [ownGroups, setOwnGroups] = useState<{ id: string; name: string }[]>([])
   const [savingNickname, setSavingNickname] = useState(false)
   const saveNickname = async (nickname: string | null) => {
@@ -912,6 +969,8 @@ export default function GroupScreen() {
   }
   const addToGroup = async (g: { id: string; name: string }) => {
     if (!friend) return
+    // The group then holds another person: the community rules come first.
+    if (!terms.allowed()) return
     try {
       const r = await api.addFriendToGroup(g.id, friend.userId)
       toast(r.alreadyIn ? t('friends.alreadyInGroup', { name: friend.name, group: g.name }) : t('friends.addedToGroup', { name: friend.name, group: g.name }))
@@ -935,14 +994,23 @@ export default function GroupScreen() {
         },
       ]
     : []
+  // Report and Block name only the person the server says this chat is with: never the
+  // name and id a link or push opened it with (friendHint), which anyone could have written.
+  const verified = profile ? { userId: profile.userId, name: profile.nickname ?? profile.name } : null
+  // A read-only direct chat: ask the server whether that is because I blocked them.
+  const iBlocked = useBlocked(verified?.userId, !!profile && !profile.canWrite)
   const friendOptions: SheetOption[] = friend
     ? friend.canWrite
       ? [
           ...(profile?.nickname !== undefined && !savingNickname && !pendingNicknames.has(id) ? [{ label: t('friends.rename'), icon: 'pencil-outline' as const, onPress: () => setFriendMenu('rename') }] : []),
           { label: t('friends.addToGroup'), icon: 'people-outline', onPress: () => void pickGroupFor() },
+          ...(verified ? moderation.options(verified) : []),
           { label: t('friends.remove'), icon: 'person-remove-outline', danger: true, onPress: removeFriend },
         ]
-      : [{ label: t('friends.addAgain'), icon: 'person-add-outline', onPress: () => router.push({ pathname: '/friend', params: { id: friend.handle } }) }]
+      : [
+          ...(iBlocked ? [] : [{ label: t('friends.addAgain'), icon: 'person-add-outline' as const, onPress: () => router.push({ pathname: '/friend', params: { id: friend.handle } }) }]),
+          ...(verified ? moderation.options(verified) : []),
+        ]
     : []
   const previous = data?.previous ?? null
   const openConversations = () => router.push({ pathname: '/group-conversations/[id]', params: { id } })
@@ -954,7 +1022,38 @@ export default function GroupScreen() {
   }, [id, sendsBusy])
   // Lines still waiting when the screen closes are kept and sent later: still busy then.
   useEffect(() => () => setGroupSendsBusy(id, (readCache<unknown[]>(`gqueue:${id}`) ?? []).length > 0), [id])
-  const newSessionOff = resetting || running || sending || queue.length > 0 || goingOut > 0 || !data || data.messages.length === 0
+  const newSessionOff = resetting || continuing || running || sendsBusy || !data || data.messages.length === 0
+  const openInfo = () => router.push({ pathname: '/group-info/[id]', params: { id } })
+  const openTodos = () => router.push({ pathname: '/group-todos/[id]', params: { id } })
+  const openSearch = () => setSearchScope(conversationId ?? null)
+  // Group shortcuts run here, before the send queue. A typed command can become
+  // unavailable while composing (e.g. a reply finishes before /stop is sent).
+  const shortcuts = direct || replyTo ? [] : [
+    { name: 'new', description: t('sessions.new'), available: !guest && !newSessionOff, run: newSession },
+    { name: 'stop', description: t('chat.stop'), available: running, run: stop },
+    { name: 'status', description: t('nav.groupInfo'), available: true, run: openInfo },
+    { name: 'history', description: t('conv.title'), available: true, run: openConversations },
+    { name: 'search', description: t('chat.searchHistory'), available: canSearch, run: openSearch },
+    { name: 'todos', description: t('check.todos'), available: true, run: openTodos },
+  ]
+  function runGroupCommand(line: string) {
+    if (!line.startsWith('/')) return false
+    const command = line.slice(1).toLowerCase()
+    const action = shortcuts.find(c => c.name === command)
+    if (!action) return false
+    if (unknownKind) {
+      toast(error || t('newGroup.loading'))
+      return true
+    }
+    setText('')
+    if (action.available) void action.run()
+    else if (action.name === 'stop') toast(t('chat.nothingToStop'))
+    else if (action.name === 'new' && guest) openInfo()
+    else if (running) toast(t('group.retryBusy'))
+    else if (sendsBusy || resetting || continuing) toast(t('conv.busy'))
+    else toast(t('sessions.noMessages'))
+    return true
+  }
 
   const members = data?.group.members ?? []
   const memberById = useMemo(() => new Map(members.map((m) => [m.id, m])), [members])
@@ -983,6 +1082,8 @@ export default function GroupScreen() {
   const pinned = useMemo(() => pinnedTasks(data?.checks ?? []), [data?.checks])
   const toggleCheck = useCallback(
     async (c: GroupCheck, done: boolean) => {
+      // Done is told to the group, with my name: the community rules first. Undoing it is not.
+      if (done && !terms.allowed()) return
       try {
         await api.setGroupCheck(id, c.id, done)
         await load()
@@ -990,7 +1091,7 @@ export default function GroupScreen() {
         toast(errorMessage(e))
       }
     },
-    [api, id, load],
+    [api, id, load, terms.allowed],
   )
   // The bot tapped above one of its messages: its menu is open.
   const [menuMember, setMenuMember] = useState<GroupMember | null>(null)
@@ -1098,8 +1199,15 @@ export default function GroupScreen() {
 
   // The message list, built once per change in what it shows, not on every letter typed in the
   // composer (see the same in app/chat/[key].tsx). Handlers are read through `live` when pressed.
-  const live = useRef({ jumpTo, retry, replyFor, cancelServerQueued, withdraw, toggleCheck, openConversations })
-  live.current = { jumpTo, retry, replyFor, cancelServerQueued, withdraw, toggleCheck, openConversations }
+  // Only the author the server stored (authorUserId), never senderUserId, which stands in the
+  // owner for a line without one. A line whose author is unknown offers neither.
+  const lineOptions = (m: GroupMessage) =>
+    m.authorUserId && data?.group.id === id
+      ? moderation.options({ userId: m.authorUserId, name: m.speakerName }, { groupId: id, messageId: m.id })
+      : []
+  const rulesAllowed = terms.allowed
+  const live = useRef({ jumpTo, retry, replyFor, sendNow, cancelServerQueued, withdraw, toggleCheck, openConversations, lineOptions, rulesAllowed })
+  live.current = { jumpTo, retry, replyFor, sendNow, cancelServerQueued, withdraw, toggleCheck, openConversations, lineOptions, rulesAllowed }
   const clock24 = use24HourClock()
   const groupName = data?.group.name
   const messageList = useMemo(
@@ -1216,9 +1324,12 @@ export default function GroupScreen() {
                       : t('group.queuedFinish')
                     : null
               }
+              onSendNow={mine && canSendNow && (item.status === 'queued' || queue.some((q) => q.id === item.id && !q.failed && !waitForReceipt(q))) ? () => void live.current.sendNow(item) : undefined}
               onCancel={() => (item.status === 'queued' ? void live.current.cancelServerQueued(item.id) : setQueue((q) => q.filter((x) => x.id !== item.id)))}
               onWithdraw={mine && isUuidLike(item.id) && item.status !== 'queued' && item.status !== 'pending' && item.status !== 'streaming' ? () => live.current.withdraw(item.id) : undefined}
-              onRetryQueued={(item as QueuedSend).failed && !waitForReceipt(item as QueuedSend) ? () => setQueue((q) => q.map((x) => (x.id === item.id ? { ...beginReceipt(x), failed: undefined } : x))) : undefined}
+              moderationOptions={reportableLine(item, mine) ? live.current.lineOptions(item) : undefined}
+              // Retry is a send: the community rules first (it stays as it is until they are agreed).
+              onRetryQueued={(item as QueuedSend).failed && !waitForReceipt(item as QueuedSend) ? () => { if (live.current.rulesAllowed()) setQueue((q) => q.map((x) => (x.id === item.id ? { ...beginReceipt(x), failed: undefined } : x))) } : undefined}
               mentions={mentionNames}
               groupFirst={edges.first}
               groupLast={edges.last}
@@ -1234,7 +1345,7 @@ export default function GroupScreen() {
     />
     ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [reversed, replyLinks, replyViewport.visible, replyViewport.config, replyViewport.changed, now, p, previous, running, dropped, progress, steps, elapsed, members, memberById, direct, destination, id, outgoing, queue, mentionNames, profile, groupName, checksByMessage, clock24],
+    [canSendNow, reversed, replyLinks, replyViewport.visible, replyViewport.config, replyViewport.changed, now, p, previous, running, dropped, progress, steps, elapsed, members, memberById, direct, destination, id, outgoing, queue, mentionNames, profile, groupName, checksByMessage, clock24, moderation.blockedKey],
   )
   return (
     <DesktopChatShell kind={direct ? 'chats' : 'groups'} activeId={id}>
@@ -1261,7 +1372,7 @@ export default function GroupScreen() {
               : members.map((m) => m.name).join(', ')
             : null
         }
-        onPressTitle={unknownKind ? undefined : direct ? openFriendMenu : () => router.push({ pathname: '/group-info/[id]', params: { id } })}
+        onPressTitle={unknownKind ? undefined : direct ? openFriendMenu : openInfo}
         // New chat sits left of the info icon, not in the bar's far corner, where it was easy to hit by mistake.
         beforeInfo={
           guest || direct || unknownKind ? null : <Pressable
@@ -1280,12 +1391,12 @@ export default function GroupScreen() {
           unknownKind ? null : direct ? (
             <ConversationActions key={conversationId ?? id} title={exportTitle} lines={exportLines} otherOptions={friendOptions} />
           ) : <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Pressable onPress={() => setSearchScope(conversationId ?? null)} disabled={!canSearch} accessibilityRole="button"
+          <Pressable onPress={openSearch} disabled={!canSearch} accessibilityRole="button"
             accessibilityLabel={t('chat.searchHistory')} accessibilityState={{ expanded: searchOpen, disabled: !canSearch }} style={[styles.newButton, !canSearch && { opacity: 0.45 }]}>
             <Ionicons name="search-outline" size={23} color={p.primary} />
           </Pressable>
           <Pressable
-            onPress={() => router.push({ pathname: '/group-todos/[id]', params: { id } })}
+            onPress={openTodos}
             hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel={t('check.todos')}
@@ -1334,7 +1445,7 @@ export default function GroupScreen() {
         ) : null}
         {pinned.length ? (
           <Pressable
-            onPress={() => router.push({ pathname: '/group-todos/[id]', params: { id } })}
+            onPress={openTodos}
             accessibilityRole="button"
             accessibilityLabel={t('task.barLabel', { n: pinned.length })}
             style={({ pressed }) => [styles.taskBar, { backgroundColor: p.card, borderBottomColor: p.border, zIndex: 15 }, pressed && { opacity: 0.8 }]}
@@ -1438,8 +1549,18 @@ export default function GroupScreen() {
           onMention={(handle) => setText((cur) => `${cur}${cur && !/\s$/.test(cur) ? ' ' : ''}@${handle} `)}
           onChanged={() => void load()}
           onClose={() => setMenuMember(null)}
+          mayPublish={terms.allowed}
         />
-        {friend && !friend.canWrite ? (
+        {verified && profile && !profile.canWrite && iBlocked ? (
+          <View style={[styles.readOnly, { backgroundColor: p.card, borderTopColor: p.border }]}>
+            <Text style={{ color: p.secondary, fontSize: 14 }}>{t('block.banner', { name: verified.name })}</Text>
+            <SmallButton
+              label={t('block.unblock')}
+              onPress={() => void moderation.unblock(verified.userId, verified.name)}
+              style={{ marginRight: 0, marginTop: 10, alignItems: 'center', paddingVertical: 10 }}
+            />
+          </View>
+        ) : friend && !friend.canWrite ? (
           <View style={[styles.readOnly, { backgroundColor: p.card, borderTopColor: p.border }]}>
             <Text style={{ color: p.secondary, fontSize: 14 }}>{t('friends.readOnly', { name: friend.name })}</Text>
             <SmallButton
@@ -1454,6 +1575,9 @@ export default function GroupScreen() {
           value={text}
           onChange={setText}
           onSend={send}
+          commands={unknownKind ? undefined : shortcuts.filter(c => c.available)}
+          localCommands
+          onCommand={runGroupCommand}
           onStop={stop}
           running={running}
           sending={sending}
@@ -1500,6 +1624,8 @@ export default function GroupScreen() {
         onClose={() => setFriendMenu(null)}
       />
       <ActionSheet visible={friendMenu === 'main'} title={friend?.name} options={friendOptions} cancel onClose={() => setFriendMenu((m) => (m === 'main' ? null : m))} />
+      {moderation.element}
+      {terms.element}
       <ActionSheet
         visible={friendMenu === 'remove'}
         title={friend ? t('friends.removeConfirm', { name: friend.name }) : undefined}

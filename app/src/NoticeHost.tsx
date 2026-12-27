@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { usePathname } from 'expo-router'
 import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -11,9 +11,65 @@ import { t } from './i18n'
  * and Mac; Android uses its system toast) and, in the Mac app, the dialogs. Mounted once, in
  * the root layout, over every screen.
  */
+/**
+ * Screens drawn in their own Modal (search) draw the brief line inside it with ToastInModal: on
+ * the iPhone a Modal covers the root host, so a failed block or report said there was never seen.
+ * While one is mounted the root host leaves the line to it.
+ */
+const modalHosts = new Set<number>()
+const hostListeners = new Set<() => void>()
+let hostCount = 0
+const subscribeHosts = (l: () => void) => {
+  hostListeners.add(l)
+  return () => {
+    hostListeners.delete(l)
+  }
+}
+const modalHostCount = () => hostCount
+function setModalHost(id: number, on: boolean) {
+  if (on) modalHosts.add(id)
+  else modalHosts.delete(id)
+  hostCount = modalHosts.size
+  for (const l of hostListeners) l()
+}
+let nextHost = 1
+
+/** The brief line, drawn inside a Modal (see above). Android keeps its system toast. */
+export function ToastInModal() {
+  const { toast } = useSyncExternalStore(subscribeNotices, noticeState, noticeState)
+  const [id] = useState(() => nextHost++)
+  const insets = useSafeAreaInsets()
+  useEffect(() => {
+    if (Platform.OS === 'android') return
+    setModalHost(id, true)
+    return () => setModalHost(id, false)
+  }, [id])
+  if (Platform.OS === 'android' || !toast) return null
+  return <ToastLine toast={toast} bottom={insets.bottom + 96} />
+}
+
+function ToastLine({ toast, bottom }: { toast: { id: number; message: string }; bottom: number }) {
+  const p = usePalette()
+  return (
+    <View pointerEvents="box-none" style={[styles.toastWrap, { bottom }]}>
+      <Pressable
+        onPress={() => hideToast(toast.id)}
+        accessibilityRole="alert"
+        accessibilityLiveRegion="polite"
+        accessibilityLabel={toast.message}
+        style={[styles.toast, { backgroundColor: p.pill }]}
+      >
+        <Text style={{ color: p.onPill, fontSize: 14, lineHeight: 19, textAlign: 'center' }} numberOfLines={4}>
+          {toast.message}
+        </Text>
+      </Pressable>
+    </View>
+  )
+}
+
 export function NoticeHost() {
   const { toast, dialog } = useSyncExternalStore(subscribeNotices, noticeState, noticeState)
-  const p = usePalette()
+  const inModal = useSyncExternalStore(subscribeHosts, modalHostCount, modalHostCount) > 0
   const insets = useSafeAreaInsets()
   // A question belongs to the screen that asked it.
   const path = usePathname()
@@ -33,21 +89,7 @@ export function NoticeHost() {
   }, [toastId, toastTime])
   return (
     <>
-      {toast ? (
-        <View pointerEvents="box-none" style={[styles.toastWrap, { bottom: insets.bottom + 96 }]}>
-          <Pressable
-            onPress={() => hideToast(toast.id)}
-            accessibilityRole="alert"
-            accessibilityLiveRegion="polite"
-            accessibilityLabel={toast.message}
-            style={[styles.toast, { backgroundColor: p.pill }]}
-          >
-            <Text style={{ color: p.onPill, fontSize: 14, lineHeight: 19, textAlign: 'center' }} numberOfLines={4}>
-              {toast.message}
-            </Text>
-          </Pressable>
-        </View>
-      ) : null}
+      {toast && !inModal ? <ToastLine toast={toast} bottom={insets.bottom + 96} /> : null}
       {dialog ? <Dialog key={dialog.id} dialog={dialog} /> : null}
     </>
   )

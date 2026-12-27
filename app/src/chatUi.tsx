@@ -6,7 +6,7 @@ import { VisitorSummary } from './VisitorSummary'
 import { visitorReport } from './visitorReport'
 import { reportIcon } from './reportIcon'
 import { rightClick } from './rightClick'
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ActivityIndicator, BackHandler, Image, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, ToastAndroid, View, useWindowDimensions } from 'react-native'
 import { Alert } from './notice'
 import { router, useFocusEffect } from 'expo-router'
@@ -32,13 +32,14 @@ import { endsInText, parseMarkdown } from './markdownParse'
 import { mentionHandle, mentionMatches } from './mentions'
 import { LEVEL_BARS } from './speechPause'
 import type { LevelStore } from './useVoiceInput'
-import { MESSAGE_FONT_CAP, usePalette } from './theme'
+import { MESSAGE_FONT_CAP, useEffectiveScheme, usePalette } from './theme'
 import { MAX_BUBBLE_WIDTH } from './tableLayout'
 import { stepWords } from './steps'
 import { toast } from './toast'
 import { commandComplete, commandHint, commandMatches, commandPick, commandSections, moveHighlight } from './commands'
 import type { ChatCommand, ChatMessage, FileBot } from './types'
 import { hasSomethingToSave, saveMessage, type SaveParts } from './saveToSaved'
+import { COMPOSER_FIELD_ID } from './webFileIntake'
 import { startSendTo } from './sendTo'
 import { SmallButton } from './ui'
 import { Avatar, BotAvatar, TypingDots } from './ui'
@@ -140,12 +141,14 @@ export function Bubble({
   queued,
   onCancel,
   onWithdraw,
+  moderationOptions,
   alert,
   onAction,
   steps,
   sending,
   onReply,
   mentions,
+  onSendNow,
   onRetryQueued,
   galleryId,
   saveFrom,
@@ -182,6 +185,8 @@ export function Bubble({
   onCancel?: () => void
   /** Withdraw (撤回) my own sent message: offered in the long-press menu. */
   onWithdraw?: () => void
+  /** Report the line and block its writer: someone else's line, never mine or a bot's. */
+  moderationOptions?: SheetOption[]
   /** An external bot's alert: marked urgent when it is, with its buttons. */
   alert?: ChatMessage['alert']
   /** Press one of the alert's buttons; resolves with whether the bot was told. */
@@ -195,6 +200,7 @@ export function Bubble({
   /** A group's members: "@Handle" in the text is drawn as that member, in its colour. */
   mentions?: readonly MentionMember[]
   /** A queued message that failed: try it again (offered beside Cancel). */
+  onSendNow?: () => void
   onRetryQueued?: () => void
   /** The message's id: its pictures join the chat's viewer (a GalleryProvider) to swipe through. */
   galleryId?: string
@@ -390,6 +396,7 @@ export function Bubble({
         ]
       : []),
     ...(onWithdraw && mine && !typing && !sending ? [{ label: t('chat.withdraw'), icon: 'arrow-undo-circle-outline', danger: true, onPress: onWithdraw } as SheetOption] : []),
+    ...(moderationOptions && !mine && !typing ? moderationOptions : []),
   ]
   const openMenu =
     options.length > 0 && !typing
@@ -587,6 +594,11 @@ export function Bubble({
       {queued && mine ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 2, marginHorizontal: 4, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           <Text style={{ color: onRetryQueued ? p.danger : p.secondary, fontSize: 12 }}>{queued}</Text>
+          {onSendNow ? (
+            <Pressable onPress={onSendNow} accessibilityRole="button" hitSlop={{ top: 6, bottom: 6 }} style={{ paddingHorizontal: 8, paddingVertical: 5 }}>
+              <Text style={{ color: p.primary, fontSize: 13, fontWeight: '600' }}>{t('group.sendNow')}</Text>
+            </Pressable>
+          ) : null}
           {onRetryQueued ? (
             <Pressable onPress={onRetryQueued} accessibilityRole="button" hitSlop={8}>
               <Text style={{ color: p.primary, fontSize: 12 }}> · {t('chat.retry')}</Text>
@@ -728,6 +740,48 @@ export function SelectionLayer() {
 
 const SELECT_BAR_H = 44
 
+/** Single-line idle height and 5-line auto-grow cap for the chat composer input. */
+export const COMPOSER_MIN_HEIGHT = 40
+export const COMPOSER_MAX_HEIGHT = 120
+
+/** Clamp measured textarea content height into [COMPOSER_MIN_HEIGHT, COMPOSER_MAX_HEIGHT]. */
+export function clampComposerHeight(scrollHeight: number, borderY = 0): { height: number; scrollable: boolean } {
+  const needed = Math.ceil(scrollHeight + borderY)
+  const height = Math.min(COMPOSER_MAX_HEIGHT, Math.max(COMPOSER_MIN_HEIGHT, needed))
+  return { height, scrollable: needed > COMPOSER_MAX_HEIGHT }
+}
+
+/** Minimal DOM textarea shape needed for web/Electron auto-grow sizing. */
+export interface WebTextareaLike {
+  style?: { height: string; overflowY: string }
+  scrollHeight?: number
+  clientWidth?: number
+  scrollTop?: number
+}
+
+/** Measure and apply single-line-to-5-line auto-grow height to a web/Electron textarea. */
+export function syncWebTextareaHeight(el: WebTextareaLike | null): { height: number; scrollable: boolean } | null {
+  if (!el?.style || typeof el.scrollHeight !== 'number') return null
+  if (el.clientWidth === 0 && el.scrollHeight === 0) return null
+  const prevScrollTop = el.scrollTop ?? 0
+  // Clear any existing vertical scrollbar before measuring so Windows/classic scrollbars
+  // don't narrow the text width and falsely keep a 5-line draft wrapped at 6 lines.
+  el.style.overflowY = 'hidden'
+  el.style.height = '0px'
+  const computed =
+    typeof window !== 'undefined' && typeof Element !== 'undefined' && el instanceof Element
+      ? window.getComputedStyle(el)
+      : null
+  const borderY = computed
+    ? (parseFloat(computed.borderTopWidth) || 0) + (parseFloat(computed.borderBottomWidth) || 0)
+    : 2
+  const result = clampComposerHeight(el.scrollHeight, borderY)
+  el.style.height = `${result.height}px`
+  el.style.overflowY = result.scrollable ? 'auto' : 'hidden'
+  if (result.scrollable && prevScrollTop > 0) el.scrollTop = prevScrollTop
+  return result
+}
+
 export function Composer({
   value,
   onChange,
@@ -742,6 +796,7 @@ export function Composer({
   onRemoveAttachment,
   voice,
   commands,
+  localCommands,
   onCommand,
   canQueue,
   replyTo,
@@ -766,6 +821,8 @@ export function Composer({
   voice?: { state: 'idle' | 'recording' | 'working'; seconds: number; levels: LevelStore; start: () => void; stop: () => void; cancel: () => void }
   /** The bot's slash commands: typing "/" or tapping the "/" button lists them, as in Telegram. */
   commands?: ChatCommand[]
+  /** Local actions take no arguments. Never combine one with a draft on Tab. */
+  localCommands?: boolean
   /** Send a command straight away (tapping one that needs nothing more). */
   onCommand?: (text: string) => void
   /** Messages typed during a reply wait their turn: Send shows instead of Stop while there is a draft. */
@@ -775,8 +832,28 @@ export function Composer({
   onCancelReply?: () => void
 }) {
   const p = usePalette()
+  const scheme = useEffectiveScheme()
+  const { width: windowWidth } = useWindowDimensions()
   // Choosing Reply brings the keyboard up, ready to type the answer.
   const input = useRef<React.ElementRef<typeof TextInput>>(null)
+  const [focused, setFocused] = useState(false)
+  const [webHeight, setWebHeight] = useState(COMPOSER_MIN_HEIGHT)
+  const [webScrollable, setWebScrollable] = useState(false)
+  const showingVoice = !!voice && voice.state !== 'idle'
+  const syncWebHeight = useCallback(() => {
+    if (Platform.OS !== 'web') return
+    const result = syncWebTextareaHeight(input.current as unknown as WebTextareaLike | null)
+    if (!result) return
+    setWebHeight((prev) => (prev === result.height ? prev : result.height))
+    setWebScrollable((prev) => (prev === result.scrollable ? prev : result.scrollable))
+  }, [])
+  useLayoutEffect(() => {
+    if (showingVoice) {
+      setFocused(false)
+      return
+    }
+    syncWebHeight()
+  }, [value, showingVoice, windowWidth, syncWebHeight])
   useEffect(() => {
     if (replyTo) input.current?.focus()
   }, [replyTo])
@@ -988,7 +1065,7 @@ export function Composer({
           >
             {/* ⊕'s own ring (remove-circle-outline shares add-circle-outline's circle) with its bar turned
                 into a slash: the same size, weight and position as the attach button beside it. */}
-            <Ionicons name="remove-circle-outline" size={30} color={p.primary} style={{ transform: [{ rotate: '-66deg' }] }} />
+            <Ionicons name="remove-circle-outline" size={26} color={p.primary} style={{ transform: [{ rotate: '-66deg' }] }} />
           </Pressable>
         ) : null}
         {onAttach ? (
@@ -999,11 +1076,11 @@ export function Composer({
             hitSlop={6}
             style={[styles.attach, { opacity: disabled || sending ? 0.4 : 1 }]}
           >
-            <Ionicons name="add-circle-outline" size={30} color={p.primary} />
+            <Ionicons name="add-circle-outline" size={26} color={p.primary} />
           </Pressable>
         ) : null}
-        {voice && voice.state !== 'idle' ? (
-          <View style={[styles.input, styles.voiceRow, { backgroundColor: p.input }]}>
+        {showingVoice ? (
+          <View style={[styles.input, styles.voiceRow, { backgroundColor: p.input, borderColor: p.border }]}>
             {voice.state === 'recording' ? (
               <>
                 <Pressable
@@ -1029,6 +1106,8 @@ export function Composer({
         ) : (
           <TextInput
             ref={input}
+            // The one field a pasted or dropped file belongs to (see webFileIntake).
+            nativeID={COMPOSER_FIELD_ID}
             value={value}
             onChangeText={change}
             placeholder={placeholder}
@@ -1037,6 +1116,11 @@ export function Composer({
             placeholderTextColor={p.secondary}
             editable={!disabled}
             multiline
+            // On web/Electron, HTML <textarea> defaults to rows=2 when unset; pin to 1 and auto-grow via scrollHeight.
+            numberOfLines={Platform.OS === 'web' ? 1 : undefined}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            onLayout={Platform.OS === 'web' ? syncWebHeight : undefined}
             // The Mac app has a real keyboard: Return sends, Shift+Return starts a new line.
             // Not while an input method is still composing (Chinese, Japanese), where Return picks a word.
             onKeyPress={
@@ -1044,6 +1128,13 @@ export function Composer({
                 ? (e) => {
                     const k = e.nativeEvent as { key: string; shiftKey?: boolean; isComposing?: boolean; keyCode?: number }
                     if (k.isComposing || k.keyCode === 229) return
+                    // Polling can remove the highlighted action (e.g. /stop).
+                    // Enter must never send a draft in place of that action.
+                    if (localCommands && k.key === 'Enter' && !k.shiftKey && highlight === null && (browsing || highlightName !== null)) {
+                      e.preventDefault()
+                      closeMenu()
+                      return
+                    }
                     // The command list: ↑ ↓ move, Tab writes the highlighted (else first) command into the field
                     // without sending it, Enter on a row moved to with ↑ ↓ picks it, Esc closes.
                     if (listOpen) {
@@ -1056,6 +1147,14 @@ export function Composer({
                       if (k.key === 'Tab' && !k.shiftKey) {
                         e.preventDefault()
                         const c = shown[highlight ?? 0] ?? shown[0]
+                        if (localCommands && browsing) {
+                          const result = commandPick(c, value, offered)
+                          if ('keep' in result && result.keep) {
+                            // Enter will run the highlighted action and restore the draft.
+                            setHighlightName(c.name)
+                            return
+                          }
+                        }
                         const next = commandComplete(c, value, offered)
                         setMenuOpen(false)
                         setHighlightName(null)
@@ -1080,16 +1179,36 @@ export function Composer({
                   }
                 : undefined
             }
-            style={[styles.input, { backgroundColor: p.input, color: p.text }]}
+            style={[
+              styles.input,
+              {
+                backgroundColor: p.input,
+                color: p.text,
+                borderColor: focused && !disabled ? p.primary : p.border,
+              },
+              Platform.OS === 'web'
+                ? ({
+                    height: webHeight,
+                    overflowY: webScrollable ? 'auto' : 'hidden',
+                    outlineStyle: 'none',
+                    boxShadow:
+                      focused && !disabled
+                        ? scheme === 'dark'
+                          ? '0 0 0 2px rgba(122, 174, 255, 0.22)'
+                          : '0 0 0 2px rgba(37, 99, 235, 0.16)'
+                        : 'none',
+                  } as object)
+                : null,
+            ]}
           />
         )}
         {voice?.state === 'recording' ? (
-          <Pressable onPress={voice.stop} accessibilityRole="button" accessibilityLabel={t('chat.finishRecording')} style={[styles.send, { backgroundColor: KEEP_GREEN }]}>
-            <Ionicons name="checkmark" size={20} color="#ffffff" />
+          <Pressable onPress={voice.stop} accessibilityRole="button" accessibilityLabel={t('chat.finishRecording')} hitSlop={6} style={[styles.send, { backgroundColor: KEEP_GREEN }]}>
+            <Ionicons name="checkmark" size={19} color="#ffffff" />
           </Pressable>
         ) : showMic ? (
-          <Pressable onPress={voice.start} accessibilityRole="button" accessibilityLabel={t('chat.speak')} style={[styles.send, { backgroundColor: p.primary }]}>
-            <Ionicons name="mic" size={19} color={p.onPrimary} />
+          <Pressable onPress={voice.start} accessibilityRole="button" accessibilityLabel={t('chat.speak')} hitSlop={6} style={[styles.send, { backgroundColor: p.primary }]}>
+            <Ionicons name="mic" size={18} color={p.onPrimary} />
           </Pressable>
         ) : running && onStop && !(canQueue && (value.trim() || attachment)) ? (
           <Pressable onPress={onStop} accessibilityRole="button" accessibilityLabel={t('chat.stop')} style={[styles.stopPill, { backgroundColor: p.badgeBg }]}>
@@ -1102,10 +1221,11 @@ export function Composer({
             accessibilityRole="button"
             disabled={!canSend}
             accessibilityLabel={t('chat.send')}
+            hitSlop={6}
             // Grey while there is nothing to send, like every other disabled button.
             style={[styles.send, { backgroundColor: canSend ? p.primary : p.chip }]}
           >
-            <Ionicons name="arrow-up" size={20} color={canSend ? p.onPrimary : p.secondary} />
+            <Ionicons name="arrow-up" size={18} color={canSend ? p.onPrimary : p.secondary} />
           </Pressable>
         )}
       </View>
@@ -1419,12 +1539,12 @@ const styles = StyleSheet.create({
   commandRow: { paddingHorizontal: 16, paddingVertical: 9 },
   commandGroup: { fontSize: 11, fontWeight: '700', letterSpacing: 0.4, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 3 },
   commandHint: { paddingHorizontal: 16, paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth },
-  commandButton: { borderRadius: 999, marginRight: 4 },
+  commandButton: { borderRadius: 999, marginRight: 2 },
   stepRow: { flexDirection: 'row', alignItems: 'flex-start' },
   stepIcon: { width: 18, height: 19, marginRight: 6 },
   header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   headerTitle: { fontSize: 16, fontWeight: '600' },
-  voiceRow: { flexDirection: 'row', alignItems: 'center', minHeight: 40 },
+  voiceRow: { flexDirection: 'row', alignItems: 'center', minHeight: COMPOSER_MIN_HEIGHT, paddingTop: 4, paddingBottom: 4 },
   voiceDot: { width: 8, height: 8, borderRadius: 4, marginLeft: 10, marginRight: 8 },
   voiceDiscard: { width: 30, height: 30, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   voiceLevels: { flexDirection: 'row', alignItems: 'center', gap: 2, height: 20, marginRight: 8 },
@@ -1458,10 +1578,10 @@ const styles = StyleSheet.create({
   pendingTile: { width: 64, height: 64 },
   pendingTileImage: { width: 64, height: 64, borderRadius: 8 },
   pendingTileRemove: { position: 'absolute', top: 2, right: 2, borderRadius: 11, backgroundColor: 'rgba(0,0,0,0.45)' },
-  input: { flex: 1, minHeight: 44, maxHeight: 120, borderRadius: 19, paddingHorizontal: 14, paddingTop: 9, paddingBottom: 9, fontSize: 16 },
-  attach: { marginRight: 6, marginBottom: 7 },
-  send: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', marginLeft: 8, marginBottom: 1 },
-  stopPill: { minHeight: 40, borderRadius: 20, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, marginLeft: 8, marginBottom: 2 },
+  input: { flex: 1, minHeight: COMPOSER_MIN_HEIGHT, maxHeight: COMPOSER_MAX_HEIGHT, borderRadius: 20, borderWidth: 1, paddingHorizontal: 15, paddingTop: 9, paddingBottom: 9, fontSize: 15, lineHeight: 20 },
+  attach: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', marginRight: 6, marginBottom: 2 },
+  send: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', marginLeft: 8, marginBottom: 2 },
+  stopPill: { minHeight: 36, borderRadius: 18, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, marginLeft: 8, marginBottom: 2 },
 })
 
 /** "Today" / "Yesterday" / a date, shown between messages from different days. */

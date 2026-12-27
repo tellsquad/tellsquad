@@ -233,6 +233,11 @@ export interface GroupMessage {
   speakerName: string
   /** Who wrote a user line; null on bot lines (servers from 2026-11-18). */
   senderUserId?: string | null
+  /**
+   * The writer as the server stored it, never a guess: null on bot lines and on lines with no
+   * stored sender (servers from 2026-12-26). The only id used to report or block a line's writer.
+   */
+  authorUserId?: string | null
   /** True on my own lines (servers from 2026-11-18); see isMine in chatGroups.ts. */
   mine?: boolean
   content: string
@@ -414,3 +419,11 @@ export interface FriendsList {
 }
 
 export type FriendState = 'self' | 'friends' | 'sent' | 'incoming' | 'none'
+
+/** Someone I blocked (GET /api/mobile/blocks). */
+export interface BlockedPerson {
+  userId: string
+  name: string
+  handle: string | null
+  at: string
+}

@@ -6,8 +6,18 @@ export const hash = (value: string) => createHash('sha256').update(value).digest
 export const secret = () => randomBytes(32).toString('base64url')
 export type Mailer = (address: string, code: string) => Promise<void>
 export type SignupInfo = { email: string; ip: string; ua: string; country: string; today: number }
-// Optional host hooks. refuse() is awaited before a code is sent; created() fires after a NEW account commits.
-export type Policy = { refuse?: (email: string) => Promise<boolean>; created?: (info: SignupInfo) => void | Promise<void> }
+// Reports carry a reference, a category and a priority only: never message text or the reporter.
+export type ReportInfo = { id: string; reason: string; urgent: boolean; at: number }
+// Optional host hooks. refuse() is awaited before a code is sent; created() fires after a NEW account commits;
+// reported() fires after a report commits. links are public http(s) pages shown in the app.
+export type Policy = {
+  refuse?: (email: string) => Promise<boolean>
+  created?: (info: SignupInfo) => void | Promise<void>
+  reported?: (info: ReportInfo) => unknown
+  links?: { terms?: string; privacy?: string; rules?: string }
+}
+export const reasons = ['spam', 'harassment', 'sexual', 'child_safety', 'violence', 'illegal', 'other']
+const urgentReasons = ['child_safety', 'violence']
 type Data = Record<string, unknown>
 const headers = {
   'Cache-Control': 'no-store',
@@ -67,7 +77,11 @@ export function openInbox(
     CREATE TABLE IF NOT EXISTS members(person TEXT REFERENCES people,room TEXT REFERENCES rooms,PRIMARY KEY(person,room));
     CREATE INDEX IF NOT EXISTS members_room ON members(room);
     CREATE TABLE IF NOT EXISTS messages(seq INTEGER,room TEXT REFERENCES rooms,sender TEXT,body TEXT,at INTEGER, PRIMARY KEY(room,seq));
-
+    CREATE TABLE IF NOT EXISTS blocks(person TEXT REFERENCES people,blocked TEXT REFERENCES people,at INTEGER,PRIMARY KEY(person,blocked));
+    CREATE INDEX IF NOT EXISTS blocks_blocked ON blocks(blocked);
+    CREATE TABLE IF NOT EXISTS reports(id TEXT PRIMARY KEY,reporter TEXT,reported TEXT,room TEXT,seq INTEGER,reason TEXT,note TEXT,
+      body TEXT,sent_at INTEGER,at INTEGER,status TEXT NOT NULL DEFAULT 'open',outcome TEXT,closed_at INTEGER,notified_at INTEGER);
+    CREATE INDEX IF NOT EXISTS reports_reporter ON reports(reporter,at);
   `)
   // In-code migration for databases created before signup records existed. Adds columns only; never rewrites rows.
   const have = new Set(db.prepare('PRAGMA table_info(people)').all().map((c) => String(c.name)))
@@ -76,6 +90,8 @@ export function openInbox(
     ['ip', 'TEXT'],
     ['ua', 'TEXT'],
     ['blocked_at', 'INTEGER'],
+    ['terms_version', 'TEXT'],
+    ['terms_at', 'INTEGER'],
   ])
     if (!have.has(name))
       try {
@@ -85,11 +101,45 @@ export function openInbox(
         if (!/duplicate column/i.test(String(e))) throw e
       }
   const agents = agentTools?.agentStore(db)
+  const links: Record<string, string> = {}
+  for (const [name, value] of Object.entries(policy.links ?? {}))
+    if (['terms', 'privacy', 'rules'].includes(name) && typeof value === 'string' && /^https?:\/\//i.test(value))
+      try {
+        links[name] = new URL(value).href
+      } catch {}
+  // Either direction: a block ends all one-to-one contact.
+  const blockedEither = (a: string, b: string) =>
+    !!db.prepare('SELECT 1 FROM blocks WHERE (person=? AND blocked=?) OR (person=? AND blocked=?)').get(a, b, b, a)
+  // A direct chat becomes read-only for both members once either blocked the other.
+  const directBlocked = (room: string) =>
+    !!db
+      .prepare(
+        `SELECT 1 FROM rooms r JOIN members a ON a.room=r.id JOIN members b ON b.room=r.id AND b.person!=a.person
+        JOIN blocks k ON k.person=a.person AND k.blocked=b.person WHERE r.id=? AND r.kind='direct' LIMIT 1`,
+      )
+      .get(room)
+  // Only someone the user has met here: a current member of a shared room, or a sender in one.
+  const related = (user: string, person: string) =>
+    !!db
+      .prepare(
+        `SELECT 1 FROM members WHERE person=? AND room IN (SELECT room FROM members WHERE person=?)
+        UNION ALL SELECT 1 FROM messages WHERE sender=? AND room IN (SELECT room FROM members WHERE person=?) LIMIT 1`,
+      )
+      .get(person, user, person, user)
+  function block(user: string, person: string) {
+    if (db.prepare('SELECT 1 FROM blocks WHERE person=? AND blocked=?').get(user, person)) return true
+    if (!person || person === user || person === 'bot' || !related(user, person)) return false
+    if (Number(db.prepare('SELECT count(*) AS n FROM blocks WHERE person=?').get(user)?.n) >= 1000) return false
+    db.prepare('INSERT INTO blocks VALUES(?,?,?)').run(user, person, Date.now())
+    return true
+  }
   function limit(key: string, max: number, ms = 60000) {
     const now = Date.now()
     if (now >= sweepAt) {
       for (const table of ['limits', 'grants', 'sessions'])
         db.prepare('DELETE FROM ' + table + ' WHERE until<=?').run(now)
+      // Closed reports are kept 180 days; open ones stay until an operator closes them.
+      db.prepare("DELETE FROM reports WHERE status='closed' AND closed_at<=?").run(now - 180 * 86400000)
       sweepAt = now + 60000
     }
     const row = db
@@ -130,7 +180,7 @@ export function openInbox(
     const data = await read(req).catch(() => null)
     if (!data) return deny()
     const { action } = data
-    if (action === 'info') return reply({ protocol: 'tellsquad-1', providers })
+    if (action === 'info') return reply({ protocol: 'tellsquad-1', providers, moderation: 1, ...links })
     if (action === 'email') {
       const email = address(data.email)
       if (!email) return deny()
@@ -172,6 +222,7 @@ export function openInbox(
       if (peek && refused) return deny(401)
     }
     let created: SignupInfo | undefined
+    let reported: ReportInfo | undefined
     const result = transaction(() => {
       if (action === 'verify') {
         const id = field(data.id)
@@ -257,7 +308,29 @@ export function openInbox(
           FROM rooms r JOIN members m ON m.room=r.id WHERE m.person=? ORDER BY latest DESC,r.rowid DESC`,
           )
           .all(user)
-        return reply({ user, rooms })
+        const terms = db.prepare('SELECT terms_version FROM people WHERE id=?').get(user)?.terms_version
+        return reply({ user, rooms, termsVersion: terms ?? null })
+      }
+      if (!bot && action === 'terms') {
+        // A rules version is the date it took effect, e.g. 2026-12-26.
+        const version = field(data.version, 32)
+        if (!version || !/^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(version)) return deny()
+        db.prepare('UPDATE people SET terms_version=?,terms_at=? WHERE id=?').run(version, Date.now(), user)
+        return reply({ ok: true })
+      }
+      if (!bot && action === 'blocks') {
+        const blocked = db.prepare('SELECT blocked AS person,at FROM blocks WHERE person=? ORDER BY at DESC').all(user)
+        return reply({ blocked })
+      }
+      if (!bot && action === 'block') {
+        if (!limit('block:' + user, 60, 3600000) || !block(user, field(data.person))) return deny()
+        return reply({ ok: true })
+      }
+      if (!bot && action === 'unblock') {
+        const person = field(data.person)
+        if (!person) return deny()
+        db.prepare('DELETE FROM blocks WHERE person=? AND blocked=?').run(user, person)
+        return reply({ ok: true })
       }
       if (!bot && (action === 'create' || action === 'join')) {
         if (Number(db.prepare('SELECT count(*) AS n FROM members WHERE person=?').get(user)?.n) >= 100)
@@ -281,7 +354,7 @@ export function openInbox(
           const row = db
             .prepare('SELECT id,owner FROM rooms WHERE invite=? AND expires>?')
             .get(hash(field(data.invite)), Date.now())
-          if (!row || row.owner === user) return deny(404)
+          if (!row || row.owner === user || blockedEither(String(row.owner), user)) return deny(404)
           room = String(row.id)
           if (db.prepare('SELECT 1 FROM members WHERE person=? AND room=?').get(user, room)) return deny(409)
           db.prepare('UPDATE rooms SET invite=NULL WHERE id=?').run(room)
@@ -340,7 +413,89 @@ export function openInbox(
       if (action === 'send') {
         const body = field(data.body, 3000)
         if (!body) return deny()
-        if (!send(user, room, body)) return deny(429)
+        const sent = send(user, room, body)
+        if (sent === 'blocked') return deny(403)
+        if (!sent) return deny(429)
+        return reply({ ok: true })
+      }
+      if (!bot && action === 'report') {
+        const reason = field(data.reason, 32)
+        const note = data.note == null ? '' : field(data.note, 500)
+        if (
+          !reasons.includes(reason) ||
+          (data.note != null && !note && String(data.note).trim()) ||
+          (data.block != null && typeof data.block !== 'boolean')
+        )
+          return deny()
+        // The author always comes from the stored message, never from the client.
+        let target: { person: string; seq: number | null; body: unknown; at: unknown }
+        if (data.seq != null) {
+          if (!Number.isSafeInteger(data.seq)) return deny()
+          const message = db
+            .prepare('SELECT sender,body,at FROM messages WHERE room=? AND seq=?')
+            .get(room, Number(data.seq))
+          if (
+            !message ||
+            message.sender === 'bot' ||
+            message.sender === user ||
+            (data.person != null && field(data.person) !== message.sender)
+          )
+            return deny()
+          target = { person: String(message.sender), seq: Number(data.seq), body: message.body, at: message.at }
+        } else {
+          const person = field(data.person)
+          if (
+            !person ||
+            person === user ||
+            person === 'bot' ||
+            !db
+              .prepare(
+                'SELECT 1 FROM members WHERE room=? AND person=? UNION ALL SELECT 1 FROM messages WHERE room=? AND sender=? LIMIT 1',
+              )
+              .get(room, person, room, person)
+          )
+            return deny()
+          target = { person, seq: null, body: null, at: null }
+        }
+        const now = Date.now()
+        // The same report again within a day (a message in its own room, a person in any room,
+        // for the same reason) is not a new one. A new reason is: an escalation must be seen.
+        const repeat =
+          target.seq == null
+            ? db
+                .prepare('SELECT 1 FROM reports WHERE reporter=? AND reported=? AND seq IS NULL AND reason=? AND at>?')
+                .get(user, target.person, reason, now - 86400000)
+            : db
+                .prepare('SELECT 1 FROM reports WHERE reporter=? AND reported=? AND room=? AND seq=? AND reason=? AND at>?')
+                .get(user, target.person, room, target.seq, reason, now - 86400000)
+        if (!repeat) {
+          if (
+            !limit('report:' + user, 10, 3600000) ||
+            !limit('report-day:' + user, 30, 86400000) ||
+            // Urgent reasons have their own server-wide budget, so a flood of routine reports
+            // cannot use up the day's capacity for child-safety and violence reports.
+            !limit(urgentReasons.includes(reason) ? 'report-total-urgent' : 'report-total', 500, 86400000)
+          )
+            return deny(429)
+          const id = randomBytes(8).toString('hex')
+          db.prepare(
+            'INSERT INTO reports(id,reporter,reported,room,seq,reason,note,body,sent_at,at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+          ).run(
+            id,
+            user,
+            target.person,
+            room,
+            target.seq,
+            reason,
+            note || null,
+            target.body as string | null,
+            target.at as number | null,
+            now,
+          )
+          reported = { id, reason, urgent: urgentReasons.includes(reason), at: now }
+        }
+        // blocked: false when the block could not be made (the block list is full, say).
+        if (data.block) return reply({ ok: true, blocked: block(user, target.person) })
         return reply({ ok: true })
       }
       if (action === 'read') {
@@ -362,6 +517,11 @@ export function openInbox(
           messages,
           inviteOpen,
           inviteActive: inviteOpen && !!access.invite && Number(access.expires) > Date.now(),
+          members: db
+            .prepare('SELECT person FROM members WHERE room=? ORDER BY rowid')
+            .all(room)
+            .map((row) => String(row.person)),
+          canSend: !directBlocked(room),
         })
       }
       return deny(403)
@@ -374,9 +534,20 @@ export function openInbox(
         .then(() => policy.created?.(info))
         .catch(() => {})
     }
+    if (reported && policy.reported) {
+      const info = reported
+      const hook = policy.reported
+      // Never fails the request or the process; notified_at records a delivered alert.
+      void Promise.resolve()
+        .then(() => hook({ ...info }))
+        .then(() => db.prepare('UPDATE reports SET notified_at=? WHERE id=?').run(Date.now(), info.id))
+        .catch(() => {})
+    }
     return result
   }
-  function send(user: string, room: string, body: string) {
+  // Returns 'blocked' without storing anything when a direct chat is read-only.
+  function send(user: string, room: string, body: string): boolean | 'blocked' {
+    if (directBlocked(room)) return 'blocked'
     if (
       !limit('send:' + user + ':' + room, 60) ||
       !limit('daily:' + (user === 'bot' ? room : user), 2000, 86400000)
@@ -411,31 +582,74 @@ export function openInbox(
         const g = current()
         if (!g) return null
         if (!limit('mcp:' + g.owner, 120)) return 'limited'
+        const owner = g.owner
+        function ownedBot(row: Record<string, unknown>) {
+          return row.kind === 'bot' && row.owner === owner
+        }
         function check(chat: string) {
-          if (
-            !current()?.chats.includes(chat) ||
-            !db.prepare('SELECT 1 FROM members WHERE room=? AND person=?').get(chat, g!.owner)
-          )
+          const active = current()
+          const row = db
+            .prepare(
+              'SELECT owner,kind FROM rooms JOIN members ON rooms.id=members.room WHERE room=? AND person=?',
+            )
+            .get(chat, owner)
+          if (!active || !row || !(active.allBots ? ownedBot(row) : active.chats.includes(chat)))
             throw Error('Unavailable')
         }
         return {
           grant: g,
           access: {
+            bots:
+              g.allBots && g.write
+                ? {
+                    create: async (title) =>
+                      transaction(() => {
+                        if (
+                          !current()?.allBots ||
+                          Number(
+                            db.prepare('SELECT count(*) AS n FROM members WHERE person=?').get(owner)?.n,
+                          ) >= 100
+                        )
+                          throw Error('Unavailable')
+                        const id = secret()
+                        // The owner may issue a standalone bot key later via Rotate.
+                        db.prepare("INSERT INTO rooms(id,owner,title,kind) VALUES(?,?,?,'bot')").run(
+                          id,
+                          owner,
+                          title,
+                        )
+                        db.prepare('INSERT INTO members VALUES(?,?)').run(owner, id)
+                        return { id, title, kind: 'bot', canSend: true }
+                      }),
+                    rename: async (chat, name) =>
+                      transaction(() => {
+                        check(chat)
+                        db.prepare('UPDATE rooms SET title=? WHERE id=?').run(name, chat)
+                        return { id: chat, title: name }
+                      }),
+                    post: async (chat, text) =>
+                      transaction(() => {
+                        check(chat)
+                        if (send('bot', chat, text) !== true) throw Error('Unavailable')
+                        return { sent: true }
+                      }),
+                  }
+                : undefined,
             list: async () =>
               transaction(() => {
                 const active = current()
                 if (!active) throw Error('Revoked')
                 return db
                   .prepare(
-                    'SELECT id,title,kind FROM rooms JOIN members ON rooms.id=members.room WHERE person=?',
+                    'SELECT id,title,kind,owner FROM rooms JOIN members ON rooms.id=members.room WHERE person=?',
                   )
                   .all(g.owner)
-                  .filter((row) => active.chats.includes(String(row.id)))
+                  .filter((row) => (active.allBots ? ownedBot(row) : active.chats.includes(String(row.id))))
                   .map((row) => ({
                     id: String(row.id),
                     title: String(row.title),
                     kind: String(row.kind),
-                    canSend: true,
+                    canSend: !directBlocked(String(row.id)),
                   }))
               }),
             read: async (chat, n) =>
@@ -451,7 +665,7 @@ export function openInbox(
             send: async (chat, text) =>
               transaction(() => {
                 check(chat)
-                if (!g.write || !send(g.owner, chat, text)) throw Error('Unavailable')
+                if (!g.write || send(g.owner, chat, text) !== true) throw Error('Unavailable')
                 return { sent: true }
               }),
           },

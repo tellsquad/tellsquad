@@ -5,6 +5,11 @@ import type { ExpoConfig } from 'expo/config'
 // (src/MoveToTellsquad.tsx) and src/appIdentity.ts tells the two apart at runtime.
 const BUNDLE_ID = 'com.tellsquad.app'
 
+// The Google Play build (EAS profile "play"): no self-updating APK installer and no keep-alive
+// foreground service, both refused or restricted by Play policy. Phones with Play have Google
+// push, and src/distribution.ts switches the matching JS off from the native channel "play".
+const PLAY = process.env.TELLSQUAD_DISTRIBUTION === 'play'
+
 // The EAS project id. Not a secret; push needs it.
 const projectId = process.env.EAS_PROJECT_ID // your EAS project id (eas init)
 
@@ -60,7 +65,16 @@ const config: ExpoConfig = {
     googleServicesFile: process.env.GOOGLE_SERVICES_JSON || './google-services.json',
     // In-app updates: the app opens the system installer for a new APK it downloaded.
     // A Play Store build must drop this; Google refuses it for apps that self-update.
-    permissions: ['android.permission.REQUEST_INSTALL_PACKAGES'],
+    permissions: PLAY ? [] : ['android.permission.REQUEST_INSTALL_PACKAGES'],
+    ...(PLAY
+      ? {
+          blockedPermissions: [
+            'android.permission.REQUEST_INSTALL_PACKAGES',
+            'android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING',
+            'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+          ],
+        }
+      : {}),
   },
   plugins: [
     'expo-router',
@@ -68,7 +82,7 @@ const config: ExpoConfig = {
     './plugins/withShareTarget',
     // Notifications without Google push (mainland China): a foreground service keeps one
     // connection open (modules/inbox-keepalive). Native: changing it needs a new APK.
-    './plugins/withKeepalive',
+    ...(PLAY ? [] : ['./plugins/withKeepalive']),
     'expo-secure-store',
     // Startup screen: the icon tile on the app's own background (white, black in dark mode), so
     // there is no colour jump when the first screen appears. Without this Android shows Expo's
@@ -79,7 +93,9 @@ const config: ExpoConfig = {
     // Native now, so sending photos and files can ship later as an over-the-air update.
     ['expo-image-picker', { photosPermission: 'Tellsquad lets you send photos to your bots.', cameraPermission: 'Tellsquad lets you take a photo to send to your bots.' }],
     'expo-document-picker',
-    ['expo-audio', { microphonePermission: 'Tellsquad uses the microphone so you can speak to your bots.' }],
+    // Voice input only; nothing plays in the background. The Play build leaves out expo-audio's
+    // media-playback foreground service, which Play would otherwise need declared.
+    ['expo-audio', { microphonePermission: 'Tellsquad uses the microphone so you can speak to your bots.', ...(PLAY ? { enableBackgroundPlayback: false } : {}) }],
     '@react-native-community/datetimepicker',
     // arm64 for phones, x86_64 for emulators. The other two ABIs only add size.
     ['expo-build-properties', { android: { enableMinifyInReleaseBuilds: true, enableShrinkResourcesInReleaseBuilds: true, buildArchs: ['arm64-v8a', 'x86_64'] } }],

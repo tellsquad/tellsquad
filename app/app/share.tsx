@@ -13,6 +13,7 @@ import { setUpdateHold } from '../src/updateHold'
 import { BotAvatar, Banner, GroupAvatar, SmallButton } from '../src/ui'
 import { SavedAvatar } from '../src/SavedAvatar'
 import { t, tn } from '../src/i18n'
+import { useLaunchTerms } from '../src/launchModeration'
 
 /**
  * "Send to…": what another app shared to Bot Inbox, and the chat it goes to.
@@ -64,10 +65,14 @@ export default function ShareScreen() {
   const captionTooLong = picked?.kind === 'chat' && picked.bot.type === 'coding_workspace' && message.trim().length > MAX_SEND_TEXT
   // A coding chat takes files up to 10 MB; a file from inside the app can be up to 100.
   const codingTooBig = picked?.kind === 'chat' && picked.bot.type === 'coding_workspace' ? files.filter((f) => (f.size ?? 0) > CODING_FILE_BYTES) : []
+  const terms = useLaunchTerms()
   const send = () => {
     if (epoch !== currentShareEpoch() || !picked || captionTooLong || codingTooBig.length) return
     const text = message.trim()
     if (!files.length && !text) return
+    // To a group or a friend's chat: the community rules come first (agreed once; until then they
+    // open instead, and Send is tapped again). A bot's own chat reaches no other person.
+    if (picked.kind === 'group' && !terms.allowed()) return
     deliverShare(`${picked.kind}:${picked.key}`, { files, text })
     sent.current = true
     // Only this screen's share: another one may have arrived meanwhile.
@@ -181,6 +186,7 @@ export default function ShareScreen() {
           style={{ marginRight: 0, alignItems: 'center', paddingVertical: 12 }}
         />
       </View>
+      {terms.element}
     </KeyboardAvoidingView>
   )
 }

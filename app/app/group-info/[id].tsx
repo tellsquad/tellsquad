@@ -16,6 +16,7 @@ import { toast } from '../../src/toast'
 import { Avatar, BotAvatar, Banner, GroupAvatar, SmallButton } from '../../src/ui'
 import type { GroupMember, GroupPerson } from '../../src/types'
 import { t, tn } from '../../src/i18n'
+import { useLaunchModeration, useLaunchTerms } from '../../src/launchModeration'
 
 /** Same limit as the server; the role is repeated in every group prompt. */
 const MAX_ROLE_LEN = 160
@@ -31,7 +32,11 @@ export default function GroupInfo() {
   const friends = useFriends()
   const [pickFriend, setPickFriend] = useState(false)
   const addable = (friends.data?.friends ?? []).filter((f) => !f.former && !(people.data?.people ?? []).some((x) => x.userId === f.userId))
+  // Adding someone or handing out an invite brings other people into this chat: the community
+  // rules come first (agreed once per account; until then they open instead).
+  const terms = useLaunchTerms()
   const addFriend = async (userId: string, name: string) => {
+    if (!terms.allowed()) return
     try {
       await api.addFriendToGroup(id, userId)
       await people.refetch()
@@ -57,6 +62,9 @@ export default function GroupInfo() {
   // The link just made, shown so it can be copied again: the Mac has no share sheet.
   const [inviteUrl, setInviteUrl] = useState<string | null>(null)
   const [confirmRemove, setConfirmRemove] = useState<GroupPerson | null>(null)
+  // Report or block someone else in the group.
+  const [personMenu, setPersonMenu] = useState<GroupPerson | null>(null)
+  const moderation = useLaunchModeration(() => void people.refetch())
   const [confirmLeave, setConfirmLeave] = useState(false)
   // An invited person's own switch for this group's notifications (shown at once, saved behind).
   const meRow = people.data?.people.find((x) => x.me)
@@ -91,6 +99,7 @@ export default function GroupInfo() {
   }
 
   const invite = async () => {
+    if (!terms.allowed()) return
     setInviting(true)
     setError(null)
     try {
@@ -154,6 +163,8 @@ export default function GroupInfo() {
   }
 
   const changeMember = async (m: GroupMember, change: { job?: string; lead?: true }) => {
+    // A bot's role is words everyone in the group reads: the community rules first.
+    if (change.job && !terms.allowed()) return
     setMemberBusy(true)
     setError(null)
     try {
@@ -179,6 +190,8 @@ export default function GroupInfo() {
   const save = async () => {
     const next = name.trim()
     if (!next) return setError(t('groupInfo.nameRequired'))
+    // The name is shown to everyone in the group: the community rules first.
+    if (!terms.allowed()) return
     setBusy(true)
     setError(null)
     try {
@@ -284,6 +297,17 @@ export default function GroupInfo() {
                   style={({ pressed }) => [styles.removePill, { borderColor: p.urgentBorder, backgroundColor: pressed ? p.urgentBg : p.card }]}
                 >
                   <Text style={{ color: p.danger, fontSize: 13, fontWeight: '600' }}>{t('groupInfo.remove')}</Text>
+                </Pressable>
+              ) : null}
+              {!person.me ? (
+                <Pressable
+                  onPress={() => setPersonMenu(person)}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('block.more', { name: person.name })}
+                  hitSlop={8}
+                  style={({ pressed }) => [styles.morePill, pressed && { backgroundColor: p.chip }]}
+                >
+                  <Ionicons name="ellipsis-horizontal" size={18} color={p.secondary} />
                 </Pressable>
               ) : null}
             </View>
@@ -505,6 +529,15 @@ export default function GroupInfo() {
         onClose={() => setConfirmRemove(null)}
       />
       <ActionSheet
+        visible={personMenu !== null}
+        title={personMenu?.name}
+        options={personMenu ? moderation.options(personMenu) : []}
+        cancel
+        onClose={() => setPersonMenu(null)}
+      />
+      {moderation.element}
+      {terms.element}
+      <ActionSheet
         visible={pickFriend}
         title={t('friends.addFriendHere')}
         options={addable.map((f) => {
@@ -537,6 +570,7 @@ const styles = StyleSheet.create({
   card: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 6.5 },
   removePill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, borderWidth: 1 },
+  morePill: { marginLeft: 6, paddingHorizontal: 6, paddingVertical: 4, borderRadius: 8 },
   badge: { marginLeft: 8, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 1 },
   editor: { paddingHorizontal: 12, paddingBottom: 12, paddingLeft: 56 },
   roleInput: { minHeight: 64, textAlignVertical: 'top', fontSize: 15 },

@@ -12,6 +12,7 @@ import { saveToPhone } from './fileActions'
 import { t } from './i18n'
 import { usePalette } from './theme'
 import { SmallButton } from './ui'
+import { useLaunchTerms } from './launchModeration'
 
 type Action = 'share' | 'export' | 'notes'
 type Tab = 'original' | 'notes'
@@ -139,7 +140,9 @@ function ConversationReview({ review, onClose }: { review: Review; onClose: () =
     }
   }
 
-  const copyLink = () => run(async () => {
+  // A link anyone can open: the community rules first (agreed once; until then they open instead).
+  const terms = useLaunchTerms()
+  const copyLink = () => !link && !terms.allowed() ? undefined : run(async () => {
     const url = link || await api.shareConversation(documentTitle, content)
     if (!mounted.current) return
     setLink(url)
@@ -217,6 +220,7 @@ function ConversationReview({ review, onClose }: { review: Review; onClose: () =
           </View>
         </KeyboardAvoidingView>
       </SafeAreaView>
+      {terms.element}
     </Modal>
   )
 }

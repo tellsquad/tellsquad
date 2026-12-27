@@ -6,6 +6,11 @@ import { pickFile } from '../src/pickFile'
 
 const mockSetLogo = jest.fn()
 jest.mock('../src/auth', () => ({ useApi: () => ({ setLogo: mockSetLogo }) }))
+// The community rules are agreed here; their gate has its own tests (publishRules).
+jest.mock('../src/launchModeration', () => ({
+  ...jest.requireActual('../src/launchModeration'),
+  useLaunchTerms: () => ({ allowed: () => true, agreedNow: () => true, element: null }),
+}))
 jest.mock('../src/pickFile', () => ({ pickFile: jest.fn(), pickFailureText: () => null }))
 jest.mock('@expo/vector-icons/Ionicons', () => () => null)
 jest.mock('@expo/vector-icons/MaterialCommunityIcons', () => () => null)

@@ -37,11 +37,20 @@ import {
   request,
   restore,
   serverOrigin,
+  moderationOf,
   type Account,
+  type Blocked,
+  type Moderation,
   type Room,
   type Listing,
   type Message,
+  type Reading,
 } from './independent'
+import { cloudReportBody, reportOutcome, reviewerLine, TERMS_VERSION, termsState } from './moderation'
+import { blockConfirm, personOptions, ReportSheet, reportSheetKey, useTermsGate, type ReportChoice } from './ModerationUi'
+
+/** How to delete a Tellsquad Cloud account (tellsquad.com/privacy). */
+const DELETE_ACCOUNT_URL = 'https://tellsquad.com/privacy#delete-account'
 
 function Button({
   label,
@@ -391,7 +400,7 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
     return () => { live = false }
   }, [session.origin, user])
   const [room, setRoom] = useState<Room>()
-  const [mode, setMode] = useState<Room['kind'] | 'join'>()
+  const [mode, setMode] = useState<Room['kind'] | 'join' | 'blocked'>()
   const [draft, setDraft] = useState('')
   const [inviteOpen, setInviteOpen] = useState(false)
   const [messages, setMessages] = useState<Message[]>([])
@@ -403,6 +412,122 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
   const [leaving, setLeaving] = useState(false)
   const [rotate, setRotate] = useState(false)
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null)
+  // Blocking, reporting and the community rules: only on a server whose info offers them.
+  // What this server's info said: still loading, failed (asked again before anything it would
+  // gate), legacy (a confirmed info without moderation: no rules, no Report/Block) or the links.
+  const [capability, setCapabilityState] = useState<Moderation | 'legacy' | 'loading' | 'failed'>('loading')
+  const capabilityNow = useRef(capability)
+  const setCapability = (next: typeof capability) => {
+    capabilityNow.current = next
+    setCapabilityState(next)
+  }
+  const [infoRev, setInfoRev] = useState(0)
+  // A failed info is asked again after a poll that worked, waiting longer after each failure.
+  // One at a time: nothing cancels one on its way, and the next wait starts when it has answered.
+  const infoRetry = useRef({ at: 0, wait: 0, asking: false })
+  const askInfoAgain = (now: boolean) => {
+    const r = infoRetry.current
+    if (capabilityNow.current !== 'failed' || r.asking || (!now && Date.now() - r.at < r.wait)) return
+    r.asking = true
+    setInfoRev((n) => n + 1)
+  }
+  const retryInfo = () => askInfoAgain(false)
+  const moderation = typeof capability === 'object' ? capability : null
+  const [members, setMembers] = useState<string[]>([])
+  const [canSend, setCanSend] = useState(true)
+  const [blocked, setBlocked] = useState<Blocked[] | null>(null)
+  const [blockedFailed, setBlockedFailed] = useState(false)
+  const [blockedRev, setBlockedRev] = useState(0)
+  const [lineMenu, setLineMenu] = useState<{ room: string; message: Message }>()
+  const [peopleMenu, setPeopleMenu] = useState(false)
+  const [personMenu, setPersonMenu] = useState<{ room: string; person: string }>()
+  const [reporting, setReporting] = useState<{ room: string; person: string; seq?: number }>()
+  const [confirmBlock, setConfirmBlock] = useState<string>()
+  // Answers that arrive after a sign-out or a switch belong to the old account: dropped.
+  const alive = useRef({ session, mounted: true })
+  alive.current.session = session
+  useEffect(() => {
+    alive.current.mounted = true
+    return () => {
+      alive.current.mounted = false
+    }
+  }, [])
+  const isCurrent = (asked: Account) => alive.current.mounted && alive.current.session === asked
+  // Asked for each sign-in, and again (askInfoAgain) only when none is on its way, so the only
+  // answer ever dropped is one for a sign-in that has ended.
+  const infoSession = useRef<Account | null>(null)
+  useEffect(() => {
+    let on = true
+    if (infoSession.current !== session) {
+      infoSession.current = session
+      infoRetry.current = { at: 0, wait: 0, asking: false }
+    }
+    infoRetry.current.asking = true
+    if (capabilityNow.current !== 'failed') setCapability('loading')
+    request(session, 'info')
+      .then((info) => {
+        if (!on) return
+        infoRetry.current = { at: 0, wait: 0, asking: false }
+        setCapability(moderationOf(info) ?? 'legacy')
+      })
+      .catch(() => {
+        if (!on) return
+        infoRetry.current = { at: Date.now(), wait: Math.min(Math.max(infoRetry.current.wait * 2, 4000), 120000), asking: false }
+        setCapability('failed')
+      })
+    return () => {
+      on = false
+    }
+  }, [session, infoRev])
+  useEffect(() => {
+    if (!moderation) return
+    let on = true
+    setBlockedFailed(false)
+    request(session, 'blocks')
+      .then((r) => {
+        if (on) setBlocked(r.blocked)
+      })
+      .catch(() => on && setBlockedFailed(true))
+    return () => {
+      on = false
+    }
+  }, [moderation, session, blockedRev])
+  const isBlocked = (person: string) => !!blocked?.some((b) => b.person === person)
+  /** After a block or unblock the server confirmed: a refresh that then fails cannot undo it. */
+  const markBlocked = (person: string, on: boolean) =>
+    setBlocked((list) => {
+      const rest = (list ?? []).filter((b) => b.person !== person)
+      return on ? [...rest, { person, at: Date.now() }] : rest
+    })
+  const rules = useTermsGate(moderation ?? {})
+  /**
+   * The community rules before anything reaches other people, answered at once: a server without
+   * them (legacy) never asks, and an account the list says agreed goes on. Otherwise the rules
+   * open and the action does nothing; having agreed, the person taps again. While the server's
+   * answer is not in yet it asks (agreeing again is harmless), and its info is asked for again.
+   */
+  const rulesOk = () => {
+    const asked = session
+    const known = capabilityNow.current
+    if (known === 'legacy') return true
+    if (known === 'failed') askInfoAgain(true)
+    const user = listing?.user ?? ''
+    return rules.allowed({
+      key: 'cloud:' + asked.origin + ':' + user,
+      current: () => isCurrent(asked),
+      known: () => {
+        const state = termsState(listing?.termsVersion)
+        return !!user && 'accepted' in state && state.accepted === TERMS_VERSION
+      },
+      accept: async () => {
+        try {
+          await request(asked, 'terms', { version: TERMS_VERSION })
+        } catch (e) {
+          throw new Error(e instanceof Failure && e.status === 429 ? t('access.limit') : t('error.server'))
+        }
+      },
+    })
+  }
   useEffect(() => {
     setUpdateHold('independent-inbox', !!draft || !!secret || busy)
     return () => setUpdateHold('independent-inbox', false)
@@ -416,6 +541,14 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
     setRotate(false)
     setLeaving(false)
     setMessages([])
+    setMembers([])
+    setCanSend(true)
+    // Report and Block belong to the room they were opened in: nothing carries to the next one.
+    setLineMenu(undefined)
+    setPeopleMenu(false)
+    setPersonMenu(undefined)
+    setReporting(undefined)
+    setConfirmBlock(undefined)
   }
   const fail = (e: unknown) => {
     if (e instanceof Failure && e.status === 401) {
@@ -441,15 +574,20 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
       try {
         if (AppState.currentState === 'background') return
         if (room) {
-          const res = await request(session, 'read', { room: room.id })
+          const res: Reading = await request(session, 'read', { room: room.id })
           if (live) {
+            retryInfo()
             setMessages(res.messages)
             setInviteOpen(res.inviteOpen)
+            setMembers(res.members ?? [])
+            setCanSend(res.canSend !== false)
             if (room.kind !== 'bot' && (!res.inviteOpen || !res.inviteActive)) setSecret('')
           }
         } else {
           const res = await request(session, 'list')
           if (live) setListing(res)
+          // The info ask failed earlier: try it again now the server answers (with backoff).
+          if (live) retryInfo()
         }
       } catch (e) {
         if (live) fail(e)
@@ -463,8 +601,12 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
       clearTimeout(timer)
     }
   }, [room, mode, refresh, session, busy])
+  // A ref as well as the state: two taps before the next render (a Send while the rules check
+  // is out) must not both run.
+  const running = useRef(false)
   const run = async (fn: () => Promise<void>) => {
-    if (busy) return
+    if (busy || running.current) return
+    running.current = true
     setBusy(true)
     setError('')
     try {
@@ -473,6 +615,7 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
     } catch (e) {
       fail(e)
     } finally {
+      running.current = false
       setBusy(false)
     }
   }
@@ -492,12 +635,63 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
     bot: t('nav.connectBot'),
     join: t('access.join'),
   }
+  const block = (person: string) =>
+    run(async () => {
+      const asked = session
+      await request(asked, 'block', { person })
+      if (!isCurrent(asked)) return
+      // Shown at once from the block's own answer; the list is then asked for again.
+      markBlocked(person, true)
+      setBlockedRev((n) => n + 1)
+    })
+  const unblock = (person: string) =>
+    run(async () => {
+      const asked = session
+      await request(asked, 'unblock', { person })
+      if (!isCurrent(asked)) return
+      markBlocked(person, false)
+      setBlockedRev((n) => n + 1)
+    })
+  const sendReport = async (choice: ReportChoice) => {
+    if (!reporting) return
+    const asked = session
+    const target = reporting
+    let answer: { blocked?: boolean }
+    try {
+      answer = await request(asked, 'report', cloudReportBody(target, choice))
+    } catch (e) {
+      throw new Error(e instanceof Failure && e.status === 429 ? t('report.tooMany') : t('friends.failed'))
+    }
+    const outcome = reportOutcome(choice.alsoBlock, answer)
+    // Shown as blocked only when the server says the block was made.
+    if (outcome === 'blocked' && isCurrent(asked)) {
+      markBlocked(target.person, true)
+      setBlockedRev((n) => n + 1)
+    }
+    return outcome
+  }
+  /** Report and Block (or Unblock) for one person, and for one of their lines. */
+  const personRows = (room: string, person: string, seq?: number) =>
+    personOptions(person, {
+      ...(seq === undefined
+        ? { report: () => setReporting({ room, person }) }
+        : { reportMessage: () => setReporting({ room, person, seq }) }),
+      ...(isBlocked(person) ? { unblock: () => void unblock(person) } : { block: () => setConfirmBlock(person) }),
+    })
+  const review = reviewerLine(session.origin === cloudOrigin, session.origin)
+  const others = members.filter((x) => x !== listing?.user)
+  // A direct chat the server made read-only: say so, and offer Unblock when it was my block.
+  const blockedHere = room?.kind === 'direct' && !canSend ? others.find(isBlocked) : undefined
+  const confirmSheet = confirmBlock ? blockConfirm(confirmBlock, () => void block(confirmBlock)) : null
   const reveal = (value: string) => {
     setCopied(false)
     setSecret(value)
   }
   const create = () =>
     run(async () => {
+      // Joining, or making a room for people (it comes with an invite), brings in other people:
+      // the community rules come first. A room for my own bot does not.
+      if (mode !== 'bot' && !rulesOk()) return
       const result =
         mode === 'join'
           ? await request(session, 'join', { invite: draft.trim() })
@@ -529,7 +723,7 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
   const back = room || mode ? reset : signOut
   return (
     <Page
-      title={room?.title || (mode ? options[mode] : t('chats.title'))}
+      title={room?.title || (mode === 'blocked' ? t('block.title') : mode ? options[mode] : t('chats.title'))}
       subtitle={session.origin}
       busy={busy}
       error={error}
@@ -606,10 +800,48 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
             ] : []}
           />
           {agents && listing && <AgentConnections source={{ session, rooms: listing.rooms }} close={() => setAgents(false)} />}
+          {moderation ? (
+            <Button label={t('block.title')} icon="ban-outline" disabled={busy || !listing} onPress={() => {
+                reset()
+                setMode('blocked')
+                // Asked afresh on every open: a block made on another device shows up here.
+                setBlockedRev((n) => n + 1)
+              }} />
+          ) : null}
           <Button label={t('settings.signOut')} onPress={signOut} disabled={busy} />
+          {/* Google Play and the App Store require a way in from the app to delete an account made in it. */}
+          {session.origin === cloudOrigin ? (
+            <Button
+              label={t('settings.linkDeleteAccount')}
+              icon="trash-outline"
+              onPress={() => void Linking.openURL(DELETE_ACCOUNT_URL).catch(() => {})}
+            />
+          ) : null}
         </>
       )}
-      {mode && (
+      {mode === 'blocked' && (
+        <ScrollView contentContainerStyle={{ gap: 10 }}>
+          <Text style={{ color: p.secondary }}>{t('block.hint')}</Text>
+          {blockedFailed ? (
+            <View style={{ gap: 8 }}>
+              <Text style={{ color: p.danger }}>{t('error.server')}</Text>
+              <Button label={t('common.tryAgain')} disabled={busy} onPress={() => setBlockedRev((n) => n + 1)} />
+            </View>
+          ) : (
+            blocked === null && <ActivityIndicator />
+          )}
+          {blocked?.length === 0 && <Text style={{ color: p.secondary }}>{t('block.empty')}</Text>}
+          {blocked?.map((b) => (
+            <View key={b.person} style={[s.row, { borderColor: p.border }]}>
+              <Text selectable numberOfLines={1} style={{ flex: 1, color: p.text, fontSize: 16 }}>
+                {b.person}
+              </Text>
+              <Button label={t('block.unblock')} disabled={busy} onPress={() => void unblock(b.person)} />
+            </View>
+          ))}
+        </ScrollView>
+      )}
+      {mode && mode !== 'blocked' && (
         <ScrollView contentContainerStyle={{ gap: 12 }} keyboardShouldPersistTaps="handled">
           <Field
             value={draft}
@@ -634,9 +866,16 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
               <Button label={t('common.cancel')} onPress={() => setLeaving(false)} />
             </View>
           ) : (
-            <Pressable accessibilityRole="button" disabled={busy} onPress={() => setLeaving(true)}>
-              <Text style={{ color: p.danger, paddingVertical: 6 }}>{t('access.leave')}</Text>
-            </Pressable>
+            <View style={{ flexDirection: 'row', gap: 18 }}>
+              <Pressable accessibilityRole="button" disabled={busy} onPress={() => setLeaving(true)}>
+                <Text style={{ color: p.danger, paddingVertical: 6 }}>{t('access.leave')}</Text>
+              </Pressable>
+              {moderation && room.kind !== 'bot' && others.length > 0 ? (
+                <Pressable accessibilityRole="button" disabled={busy} onPress={() => setPeopleMenu(true)}>
+                  <Text style={{ color: p.primary, paddingVertical: 6 }}>{t('moderation.people')}</Text>
+                </Pressable>
+              ) : null}
+            </View>
           )}
           {!!secret ? (
             <View style={{ gap: 8 }}>
@@ -677,7 +916,11 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
                 label={t('access.newInvite')}
                 disabled={busy}
                 onPress={() =>
-                  run(async () => reveal((await request(session, 'invite', { room: room.id })).invite))
+                  run(async () => {
+                    // An invite lets other people in: the community rules come first.
+                    if (room.kind !== 'bot' && !rulesOk()) return
+                    reveal((await request(session, 'invite', { room: room.id })).invite)
+                  })
                 }
               />
             ))
@@ -689,9 +932,15 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
           >
             {messages.map((m) => {
               const mine = m.sender === listing?.user
+              // Someone else's line (not a bot's): long press to report it or block them.
+              const menu = moderation && !mine && m.sender !== 'bot' ? () => setLineMenu({ room: room.id, message: m }) : undefined
               return (
-                <View
+                <Pressable
                   key={m.seq}
+                  disabled={!menu}
+                  onLongPress={menu}
+                  {...(menu ? rightClick(menu) : {})}
+                  delayLongPress={350}
                   style={{
                     alignSelf: mine ? 'flex-end' : 'flex-start',
                     backgroundColor: mine ? p.mineBubble : p.groupedBg,
@@ -706,10 +955,18 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
                   <Text selectable style={{ fontSize: 16, color: mine ? p.onMine : p.text }}>
                     {m.body}
                   </Text>
-                </View>
+                </Pressable>
               )
             })}
           </ScrollView>
+          {room.kind !== 'bot' && !canSend ? (
+            <View style={{ gap: 8 }}>
+              <Text style={{ color: p.secondary }}>
+                {blockedHere ? t('block.banner', { name: blockedHere }) : t('block.readOnly')}
+              </Text>
+              {blockedHere ? <Button label={t('block.unblock')} disabled={busy} onPress={() => void unblock(blockedHere)} /> : null}
+            </View>
+          ) : (
           <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
             <View style={{ flex: 1 }}>
               <Field
@@ -726,14 +983,55 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
               disabled={busy || !draft.trim()}
               onPress={() =>
                 run(async () => {
+                  // A message to other people: the community rules come first (asked once).
+                  if (room.kind !== 'bot' && !rulesOk()) return
                   await request(session, 'send', { room: room.id, body: draft.trim() })
                   setDraft('')
                 })
               }
             />
           </View>
+          )}
+          <ActionSheet
+            visible={!!lineMenu}
+            title={lineMenu?.message.sender}
+            cancel
+            onClose={() => setLineMenu(undefined)}
+            options={lineMenu ? personRows(lineMenu.room, lineMenu.message.sender, lineMenu.message.seq) : []}
+          />
+          <ActionSheet
+            visible={peopleMenu}
+            title={t('moderation.people')}
+            cancel
+            onClose={() => setPeopleMenu(false)}
+            options={others.map((person) => ({ label: person, icon: 'person-outline' as const, onPress: () => setPersonMenu({ room: room.id, person }) }))}
+          />
+          <ActionSheet
+            visible={!!personMenu}
+            title={personMenu?.person}
+            cancel
+            onClose={() => setPersonMenu(undefined)}
+            options={personMenu ? personRows(personMenu.room, personMenu.person) : []}
+          />
         </>
       )}
+      <ReportSheet
+        key={reportSheetKey(session.origin, listing?.user, reporting?.room, reporting?.person, reporting?.seq)}
+        target={reporting ? { name: reporting.person, message: reporting.seq !== undefined, canBlock: !isBlocked(reporting.person) } : null}
+        reviewer={t(review.key, review.vars)}
+        onSend={sendReport}
+        onClose={() => setReporting(undefined)}
+      />
+      <ActionSheet
+        visible={!!confirmSheet}
+        title={confirmSheet?.title}
+        subtitle={confirmSheet?.subtitle}
+        subtitleLines={0}
+        options={confirmSheet?.options ?? []}
+        cancel
+        onClose={() => setConfirmBlock(undefined)}
+      />
+      {rules.element}
     </Page>
   )
 }

@@ -204,3 +204,74 @@ it('validates bulk scope and rejects invalid write targets from an untrusted ser
   expect(valid({ ...grant, chats: [...grant.chats, 'extra'] })).toBe(false)
   expect(valid({ ...grant, sendChats: ['other'] })).toBe(false)
 })
+
+it.each([false, true])('defaults all bots to management and respects a read-only choice (write=%s)', async (write) => {
+  const agentAccess = jest
+    .fn()
+    .mockResolvedValueOnce({ agents: [], scopeVersion: 3 })
+    .mockResolvedValueOnce({ key, id, expires })
+  const api = { agentAccess, session: () => ({ current: () => true }), bots: jest.fn() } as unknown as Api
+  await render(<AgentConnections source={{ api }} close={jest.fn()} />)
+  await screen.findByText('mcp.allBots')
+  expect(api.bots).not.toHaveBeenCalled()
+  expect(screen.queryByRole('checkbox')).toBeNull()
+  const toggle = screen.getByLabelText('mcp.manage')
+  expect(toggle.props.value).toBe(true)
+  if (!write) await fireEvent(toggle, 'valueChange', false)
+  await fireEvent.press(screen.getByText('mcp.create'))
+  await screen.findByText('mcp.copySetup')
+  expect(agentAccess).toHaveBeenLastCalledWith({
+    action: 'addAgent',
+    pair: true,
+    chats: [],
+    allBots: true,
+    scopeVersion: 3,
+    write,
+    label: 'MCP',
+  })
+})
+
+it('shows and revokes dynamic access without naming individual bots', async () => {
+  const grant = { id, expires, label: 'Agent', chats: [], allBots: true, write: true }
+  const agentAccess = jest
+    .fn()
+    .mockResolvedValueOnce({ agents: [grant], scopeVersion: 3 })
+    .mockResolvedValueOnce({ ok: true })
+  await open(agentAccess)
+  await screen.findByText('Agent')
+  expect(screen.queryByText('Builds')).toBeNull()
+  await fireEvent.press(screen.getByText('mcp.revoke'))
+  await fireEvent.press(screen.getByText('common.remove'))
+  await waitFor(() => expect(screen.queryByText('Agent')).toBeNull())
+  expect(agentAccess).toHaveBeenLastCalledWith({ action: 'revokeAgent', id })
+  expect(
+    validateAgentResponse('agents', { agents: [{ ...grant, chats: ['Builds'] }], scopeVersion: 3 }),
+  ).toBe(false)
+})
+
+it('keeps Cloud management and custom chat consent separate', async () => {
+  const session = { origin: 'https://chat.example.org', token: 'ts1_' + 'x'.repeat(43) }
+  const rooms = [{ id, title: 'Friend', kind: 'direct' as const, owner: 'me', inviteOpen: 0 as const }]
+  const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+    ok: true,
+    headers: { get: () => null },
+    text: async () => JSON.stringify({ agents: [], scopeVersion: 3 }),
+  } as unknown as Response)
+  try {
+    await render(<AgentConnections source={{ session, rooms }} close={jest.fn()} />)
+    const manage = await screen.findByLabelText('mcp.manage')
+    expect(manage.props.value).toBe(true)
+    await fireEvent(manage, 'valueChange', false)
+    expect(screen.queryByText('Friend')).toBeNull()
+    await fireEvent.press(screen.getByText('mcp.choose'))
+    await fireEvent.press(screen.getByText('Friend'))
+    expect(screen.getByLabelText('mcp.write').props.value).toBe(false)
+    await fireEvent(screen.getByLabelText('mcp.write'), 'valueChange', true)
+    await fireEvent.press(screen.getByText('mcp.allBots'))
+    expect(screen.getByLabelText('mcp.manage').props.value).toBe(false)
+    await fireEvent.press(screen.getByText('mcp.choose'))
+    expect(screen.getByLabelText('mcp.write')).toBeDisabled()
+  } finally {
+    fetchSpy.mockRestore()
+  }
+})

@@ -23,6 +23,7 @@ export function MemberMenu({
   onMention,
   onChanged,
   onClose,
+  mayPublish,
 }: {
   groupId: string
   member: GroupMember | null
@@ -32,6 +33,8 @@ export function MemberMenu({
   onMention: (handle: string) => void
   onChanged: () => void
   onClose: () => void
+  /** Asked before a role is written (everyone in the group reads it): false does nothing. */
+  mayPublish?: () => boolean
 }) {
   const api = useApi()
   // The member the role editor or the remove question is open for (the menu closes first).
@@ -39,6 +42,7 @@ export function MemberMenu({
   const [removing, setRemoving] = useState<GroupMember | null>(null)
 
   const change = async (m: GroupMember, c: { job?: string; lead?: true }) => {
+    if (c.job && mayPublish && !mayPublish()) return
     try {
       await api.updateGroupMember(groupId, m.id, c)
       toast(c.lead ? t('groupInfo.nowLead', { name: m.name }) : t('groupInfo.roleSaved'))
@@ -76,7 +80,9 @@ export function MemberMenu({
               } as SheetOption,
             ]
           : []),
-        { label: m.job ? t('member.editRole') : t('member.setRole'), icon: 'create-outline', onPress: () => setEditing(m) },
+        { label: m.job ? t('member.editRole') : t('member.setRole'), icon: 'create-outline', onPress: () => {
+          if (!mayPublish || mayPublish()) setEditing(m)
+        } },
         ...(!lead && members.length > 1 ? [{ label: t('groupInfo.makeLead'), icon: 'star-outline', onPress: () => void change(m, { lead: true }) } as SheetOption] : []),
         { label: t('member.settings'), icon: 'settings-outline', onPress: () => router.push({ pathname: '/bot/[key]', params: { key: m.key } }) },
         // A group keeps at least two bots.

@@ -11,8 +11,7 @@ import { setUpdateHold } from '../src/updateHold'
 import { BotAvatar, Banner, SmallButton } from '../src/ui'
 import type { InboxBot } from '../src/types'
 import { t, tn } from '../src/i18n'
-
-const MAX_MEMBERS = 8
+import { useLaunchTerms } from '../src/launchModeration'
 
 export default function NewGroup() {
   const insets = useSafeAreaInsets()
@@ -22,6 +21,7 @@ export default function NewGroup() {
     return () => setUpdateHold('new-group', false)
   }, [])
   const api = useApi()
+  const terms = useLaunchTerms()
   const p = usePalette()
   // ?edit=<group id>: change the members of an existing group instead of making one.
   const { edit } = useLocalSearchParams<{ edit?: string }>()
@@ -58,7 +58,7 @@ export default function NewGroup() {
 
   const toggle = (key: string) => {
     setError(null)
-    setPicked((cur) => (cur.includes(key) ? cur.filter((k) => k !== key) : cur.length >= MAX_MEMBERS ? cur : [...cur, key]))
+    setPicked((cur) => (cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key]))
   }
 
   const create = async () => {
@@ -70,6 +70,10 @@ export default function NewGroup() {
     const groupName = name.trim() || names.slice(0, 3).join(', ').slice(0, 60)
     // Editing never falls through to making a new group.
     if (editing && !existing) return setError(groupsData ? t('newGroup.gone') : t('newGroup.loading'))
+    // In a group others may share, a new name or a newly added bot's name is seen by them: the
+    // community rules first. Only taking bots out publishes nothing. (A new group has only me in it
+    // until an invite, which asks for them.)
+    if (editing && existing && (groupName !== existing.name || bots.some((b) => !kept.has(b.key))) && !terms.allowed()) return
     setBusy(true)
     setError(null)
     if (editing && existing) {
@@ -110,10 +114,7 @@ export default function NewGroup() {
         style={[styles.input, { backgroundColor: p.card, color: p.text, borderColor: p.border }]}
       />
       <Text style={[styles.label, { color: p.secondary, marginTop: 20 }]}>
-        {/* "2 of 8" read as six missing bots; the cap is only worth saying once it is near. */}
-        {picked.length === 0
-          ? t(candidates.length > MAX_MEMBERS ? 'newGroup.headNoneCap' : 'newGroup.headNone', { max: MAX_MEMBERS })
-          : tn(candidates.length > MAX_MEMBERS ? 'newGroup.headPickedCap' : 'newGroup.headPicked', picked.length, { max: MAX_MEMBERS })}
+        {picked.length === 0 ? t('newGroup.headNone') : tn('newGroup.headPicked', picked.length)}
       </Text>
       <Text style={{ color: p.secondary, fontSize: 13, lineHeight: 18, marginBottom: 8 }}>
         {t(editing ? 'newGroup.helpEdit' : 'newGroup.help')}
@@ -190,6 +191,7 @@ export default function NewGroup() {
             style={{ marginRight: 0, alignItems: 'center', paddingVertical: 12 }}
           />
       </View>
+      {terms.element}
     </KeyboardAvoidingView>
   )
 }

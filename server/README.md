@@ -15,6 +15,8 @@ Run the service as a dedicated unprivileged user. Create a persistent directory 
 | SMTP_URL | Authenticated SMTP connection URL with TLS, such as `smtps://user:password@mail.example.org:465`. URL-encode credentials. |
 | SMTP_FROM | Sender address authorized by the mail provider |
 | PORT | Optional loopback port, defaults to 8787 |
+| TELLSQUAD_TERMS_URL | Optional public terms page shown in the app |
+| TELLSQUAD_PRIVACY_URL | Optional public privacy page shown in the app |
 
 Start with `npm start`. Forward the API, MCP, discovery and sign-in paths over HTTPS. Preserve query parameters and the Authorization header. Overwrite X-Real-IP with the actual client address. For example, inside an nginx HTTPS server block directly facing clients:
 
@@ -33,6 +35,37 @@ Choose **Connect your own server** in the signed-out app, enter the origin and c
 
 Email codes work once within ten minutes. Sessions last 30 days. Optional Google and GitHub OAuth apps need their own callback pointing to the public origin followed by `/api/tellsquad/v1`. Configure `TELLSQUAD_GOOGLE_ID` and `TELLSQUAD_GOOGLE_SECRET`, or `TELLSQUAD_GITHUB_ID` and `TELLSQUAD_GITHUB_SECRET`, then restart. Use email for Google accounts outside Gmail or Workspace. Providers use a verified email to access the same account on that server.
 
+## Moderation
+
+Signed-in people can block and report from the app. Bot keys and agent connections cannot use these actions.
+
+Blocking someone ends one-to-one contact on this server. A direct chat between them becomes read-only for both, including sends through an agent, and neither can join a chat through the other's invite. In group chats the blocked person's messages stay visible. Leave the group or report them instead. Unblocking restores sending. An account holds up to 1,000 blocks.
+
+A report covers either one message or one person seen in a chat. The server takes the author from the stored message, never from the client. It stores the reason, an optional note up to 500 characters and a copy of that message only. Reasons are `spam`, `harassment`, `sexual`, `child_safety`, `violence`, `illegal` and `other`. Repeating a report within 24 hours adds nothing. Each person can file 10 reports an hour and 30 a day, and the server accepts 500 a day in total. Reports stay in this server's own database. Nothing is sent elsewhere unless you add a hook.
+
+To be alerted, run the server from your own script and pass `reported` in the policy argument of `openInbox`. It receives `{ id, reason, urgent, at }` only, without message text or the reporter. `urgent` is true for `child_safety` and `violence`. The server waits for it in the background and records the delivery time after it resolves. A failure never affects the report.
+
+```js
+openInbox(DATABASE, mail, providers(), agentTools, {
+  links: { terms: 'https://chat.example.org/terms', privacy: 'https://chat.example.org/privacy' },
+  reported: async ({ id, reason, urgent }) => notifyModerators(`Report ${id}: ${reason}${urgent ? ' (urgent)' : ''}`),
+})
+```
+
+The bundled `server.mjs` sets no hook. Set `TELLSQUAD_TERMS_URL` and `TELLSQUAD_PRIVACY_URL` to HTTP(S) pages to show them in the app's community rules. The app records which version of the rules each person accepted.
+
+Review reports with `moderate.mjs`, using the same `DATABASE` path. Start the server on that database at least once first so the tables exist.
+
+```sh
+DATABASE=/var/lib/tellsquad/chat.sqlite node moderate.mjs list         # open reports; --all includes closed ones
+DATABASE=/var/lib/tellsquad/chat.sqlite node moderate.mjs show <id>    # full report, with the reported message
+DATABASE=/var/lib/tellsquad/chat.sqlite node moderate.mjs close <id> Warned the sender
+DATABASE=/var/lib/tellsquad/chat.sqlite node moderate.mjs suspend <personId>
+DATABASE=/var/lib/tellsquad/chat.sqlite node moderate.mjs unsuspend <personId>
+```
+
+Suspending blocks sign-in, ends the person's sessions and agent connections and disables their bot keys. Open reports are kept until closed. Closed reports are deleted 180 days after closing. Mention this retention in your privacy notice.
+
 ## Chat and bot API
 
 Create a chat and share its single-use invite privately with someone on this server. Generating another code invalidates the previous one. Invites last 24 hours. New group members can read prior messages. Up to 100 chats per account and 50 members per group are supported. Leaving transfers ownership to the earliest remaining member if necessary. The last member to leave removes the room and its contents.
@@ -49,12 +82,17 @@ Use `{"action":"read"}` for the latest 50 messages in chronological order. To fe
 
 ## MCP for agents
 
-From Chats, choose **Connect an agent (MCP)**. Each connection has its own private bearer key and can access only the selected chats. Use the URL `https://chat.example.org/api/tellsquad/v1/mcp` on your own domain. This endpoint accepts stateless Streamable HTTP POST requests. Clients can sign in through OAuth with dynamic client registration, an authorization code and S256 PKCE. The app shows a one-time code valid for up to ten minutes. Enter it only on your own server’s approval page. Supported callbacks include loopback HTTP on localhost or 127.0.0.1 with a high port and a /callback path. For other clients, configure a private Bearer token instead. Completing either method disables the other for that connection. Persistent SSE streams are unsupported.
+From Chats, choose **Connect an agent (MCP)**. Each connection has its own private bearer key and its own permissions. **All my bots** covers current and future bots you own. It excludes direct and group chats. To share individual chats instead, choose **Choose chats and bots**. Use the URL `https://chat.example.org/api/tellsquad/v1/mcp` on your own domain. This endpoint accepts stateless Streamable HTTP POST requests. Clients can sign in through OAuth with dynamic client registration, an authorization code and S256 PKCE. The app shows a one-time code valid for up to ten minutes. Enter it only on your own server’s approval page. Supported callbacks include loopback HTTP on localhost or 127.0.0.1 with a high port and a /callback path. For other clients, configure a private Bearer token instead. Completing either method disables the other for that connection. Persistent SSE streams are unsupported.
 
 | Tool | Behavior |
 | --- | --- |
 | `list_chats` | Returns the approved chat IDs, names, types and whether the agent can send. |
 | `read_messages` | Takes a `chat` ID and an optional `limit` from 1 to 50. Returns the latest text messages in chronological order, 10 by default. |
 | `send_message` | Available only with sending enabled. Takes a `chat` ID and `text` of up to 3,000 UTF-16 code units. Sends as the user. Read the chat later for a bot reply. |
+| `create_bot` | Creates a notification bot with a `name` and returns its ID. Rotate its key in the app if you need a separate credential. |
+| `rename_bot` | Renames an owned bot using its `chat` ID and a new `name`. |
+| `post_alert` | Posts `text` as the bot identified by `chat`. |
 
-The server stores a hash of each key. A user can have up to 25 connections, each with 1 to 100 chats. **Select all** applies to the current search results. New chats are never included automatically. Sending is off by default. Turning it on only covers selected chats that can receive messages at setup time. Leaving a chat removes it from all that user's connections. Rejoining requires fresh permission. Access expires with the issuing session or after 30 days, whichever comes first. If a key is lost or exposed, disconnect the agent and create a new connection. Disconnect explicitly before signing out offline.
+The last three tools require **All my bots** with **Create and manage bots** enabled. Management also enables sending messages as you. New **All my bots** connections start with management on. Turn it off for read-only access. Custom chat selections start read-only. A user can have up to 25 connections. The server stores a hash of each key.
+
+Older connections retain their original permissions. For individual chat connections, select 1 to 100 chats. **Select all** applies to current search results. Sending only covers eligible chats selected at setup. Leaving a chat removes it from all that user's connections. Rejoining requires fresh permission. Access expires with the issuing session or after 30 days, whichever comes first. If a key is lost or exposed, disconnect the agent and create a new connection. Disconnect explicitly before signing out offline.

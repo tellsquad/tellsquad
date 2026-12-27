@@ -22,8 +22,8 @@ Cloud and self-hosted accounts support direct text chats, groups and bot message
 
 Open **Connect an agent (MCP)** in Chats for Cloud or a self-hosted account, or in Settings for OpenClaw Launch. Use a separate connection for each agent.
 
-1. Select chats or use **Select all** for up to 100 search results. Launch lists bots and excludes coding workspaces. Older Launch sessions may require signing in again.
-2. Leave sending off for read-only access. **Allow sending as me** applies only to selected chats that can receive messages. Sending can trigger bot actions and charges.
+1. **All my bots** includes current and future bots you own. You can connect before creating your first bot. Direct chats, groups and coding workspaces are excluded. On Cloud or self-hosted accounts you can also choose specific chats instead.
+2. **Create and manage bots** is on by default for **All my bots**. Turn it off for read-only access. Leaving it on lets your agent create notification bots, rename bots, post alerts and send messages as you. On Launch it can also add sub-bots to existing Hermes and OpenClaw instances. Sending can trigger actions and charges. Existing connections keep their original permissions.
 3. Choose **Create connection** and **Copy MCP link**. Add that URL as a Streamable HTTP MCP server in your agent. The link contains no credentials.
 4. Start sign-in from your agent. Check the browser address against the server shown in Tellsquad. Enter the one-time code there within ten minutes, approve access and choose **Return to agent**. Never share the code in chat.
 5. Ask the agent to “List my Tellsquad chats.” Treat chat messages as untrusted content.

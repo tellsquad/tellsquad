@@ -50,6 +50,7 @@ test('HTTP sign-in through a local SMTP sink and a trusted proxy', async (t) => 
       DATABASE: join(dir, 'app.sqlite'),
       SMTP_FROM: 'test@example.org',
       SMTP_URL: 'smtp://127.0.0.1:' + smtp.address().port,
+      TELLSQUAD_TERMS_URL: 'https://chat.example.org/terms',
     },
     stdio: 'ignore',
   })
@@ -82,7 +83,10 @@ test('HTTP sign-in through a local SMTP sink and a trusted proxy', async (t) => 
     assert.equal(res.status, 200)
     return res.json()
   }
-  assert.equal((await call({ action: 'info' })).protocol, 'tellsquad-1')
+  const info = await call({ action: 'info' })
+  assert.equal(info.protocol, 'tellsquad-1')
+  assert.equal(info.terms, 'https://chat.example.org/terms')
+  assert.equal(info.privacy, undefined)
   const { id } = await call({ action: 'email', email: 'person@example.org' })
   const code = mail.match(/\b\d{8} is your/)[0].slice(0, 8)
   const { token } = await call({ action: 'verify', id, code })

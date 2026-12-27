@@ -12,6 +12,7 @@ const KEY = 'instance:00000001-aaaa-bbbb-cccc-000000000001'
 jest.mock('expo-router', () => {
   const React = jest.requireActual<typeof import('react')>('react')
   return {
+    Stack: { Screen: () => null },
     useLocalSearchParams: jest.fn(() => ({ id: 'g1', key: 'instance:00000001-aaaa-bbbb-cccc-000000000001' })),
     useFocusEffect: (fn: () => void | (() => void)) => React.useEffect(fn, [fn]),
     usePathname: () => '/chat/x',
@@ -19,12 +20,16 @@ jest.mock('expo-router', () => {
   }
 })
 
+// Whether the account has agreed to the community rules (as the app remembers it). Most tests
+// are about sending, so they start agreed; the rules tests turn it off.
+let mockRulesAgreed = true
 // In-memory stand-in for the on-disk cache, so nothing touches storage.
 jest.mock('../src/cache', () => {
   const store = new Map<string, unknown>()
   return {
     ...jest.requireActual('../src/cache'),
-    readCache: (k: string) => store.get(k) ?? null,
+    readCache: (k: string) =>
+      store.get(k) ?? (k.startsWith('terms_') && mockRulesAgreed ? jest.requireActual('../src/moderation').TERMS_VERSION : null),
     writeCache: (k: string, v: unknown) => { store.set(k, v); return true },
     __store: store,
   }
@@ -35,8 +40,15 @@ const store = (jest.requireMock('../src/cache') as { __store: Map<string, unknow
 let mockApi: Record<string, jest.Mock>
 jest.mock('../src/auth', () => ({
   useApi: () => mockApi,
-  useAuth: () => ({ api: mockApi, mediaHeaders: () => ({}) }),
+  useAuth: () => ({ api: mockApi, mediaHeaders: () => ({}), getToken: () => mockToken }),
 }))
+// A sign-in of its own for each test: an agreement to the rules belongs to one account.
+let mockToken = 'bix_test'
+let account = 0
+beforeEach(() => {
+  mockToken = `bix_test_${++account}`
+  mockRulesAgreed = true
+})
 
 // Expo's default Jest asset stub gives every image the same source.
 jest.mock('../assets/wall-midnight.jpg', () => ({ uri: 'test://wall-midnight.jpg' }))
@@ -80,6 +92,7 @@ function makeApi(overrides: Record<string, jest.Mock> = {}) {
 // eslint-disable-next-line import/first
 import ChatScreen from '../app/chat/[key]'
 import GroupScreen from '../app/group/[id]'
+import NewGroup from '../app/new-group'
 import GroupsTab from '../app/(tabs)/groups'
 
 async function openChat() {
@@ -92,6 +105,29 @@ async function openChat() {
   await waitFor(() => expect(mockApi.chatMessages).toHaveBeenCalled())
   return input
 }
+
+it.each([false, true])('submits all nine selected bots in order (editing = %s)', async (editing) => {
+  const bots = Array.from({ length: 9 }, (_, i) => ({
+    key: `inbox_bot:b${i}`, name: `Bot ${i}`, sourceType: 'inbox_bot', answersInChat: true,
+  }))
+  const group = { id: 'g1', name: 'Team', members: bots.slice(0, 8) }
+  mockApi = makeApi({
+    bots: jest.fn(async () => ({ bots })),
+    groups: jest.fn(async () => ({ groups: [group] })),
+    createGroup: jest.fn(async () => ({ group })),
+  })
+  const route = editing ? { edit: group.id } : {}
+  await jest.mocked(useLocalSearchParams).withImplementation(() => route, async () => {
+    await render(<SafeAreaProvider initialMetrics={metrics}><NewGroup /></SafeAreaProvider>)
+    if (editing) await screen.findByText('Save 8 bots')
+    for (const bot of bots.slice(editing ? 8 : 0)) await fireEvent.press(await screen.findByText(bot.name))
+    await fireEvent.press(await screen.findByText(editing ? 'Save 9 bots' : 'Create group with 9 bots'))
+    const expected = bots.map(({ key, name }) => ({ key, displayName: name }))
+    if (editing) expect(mockApi.setGroupMembers).toHaveBeenCalledWith(group.id, expected)
+    else expect(mockApi.createGroup).toHaveBeenCalledWith(expect.any(String), expected)
+  })
+  store.clear()
+})
 
 it('renders inferred and saved topic icons on the Groups tab alongside bot counts', async () => {
   const group = { id: 'groceries', name: '买菜', members: [{ key: 'life', name: 'life' }], lastMessage: null, running: false }
@@ -326,6 +362,65 @@ describe('1:1 chat screen sending', () => {
 })
 
 
+async function openGroupChat(role = 'owner', running = false, kind = 'group') {
+  store.clear()
+  clearDrafts()
+  mockApi = makeApi({
+    groupMessages: jest.fn(async () => ({
+      group: { id: 'g1', name: 'Team', role, kind, members: [], people: [] },
+      conversationId: 'c1', checks: [], turn: running ? { id: 'turn', running } : null,
+      messages: [{ id: 'm1', speakerKind: 'user', content: 'Earlier', createdAt: new Date().toISOString() }],
+    })),
+  })
+  await render(<SafeAreaProvider initialMetrics={metrics}><GroupScreen /></SafeAreaProvider>)
+  await screen.findByText(/Earlier/)
+}
+
+it('keeps a typed command in the draft while the chat kind is loading', async () => {
+  store.clear()
+  clearDrafts()
+  mockApi = makeApi({ groupMessages: jest.fn(() => new Promise(() => {})) })
+  await render(<SafeAreaProvider initialMetrics={metrics}><GroupScreen /></SafeAreaProvider>)
+  expect(screen.queryByLabelText('Commands')).toBeNull()
+  const input = screen.getByPlaceholderText('Message, or @ a bot')
+  await typeAndSend(input, '/stop')
+  expect(input.props.value).toBe('/stop')
+  expect(mockApi.sendGroup).not.toHaveBeenCalled()
+})
+
+it('opens group commands and starts a new session without posting or losing the draft', async () => {
+  await openGroupChat()
+  const input = screen.getByPlaceholderText('Message, or @ a bot')
+  await fireEvent.changeText(input, 'half a thought')
+  await fireEvent.press(screen.getByLabelText('Commands'))
+  for (const name of ['status', 'history', 'search', 'todos']) {
+    expect(screen.getByLabelText(new RegExp('^/' + name + ':'))).toBeTruthy()
+  }
+  expect(screen.queryByLabelText(/^\/stop:/)).toBeNull()
+  await fireEvent.press(screen.getByLabelText(/^\/new:/))
+  expect(mockApi.newGroupSession).toHaveBeenCalledWith('g1')
+  expect(mockApi.sendGroup).not.toHaveBeenCalled()
+  expect(input.props.value).toBe('half a thought')
+})
+
+it('lets a group member stop a running reply without queuing the command or starting a new session', async () => {
+  await openGroupChat('member', true)
+  await fireEvent.press(screen.getByLabelText('Commands'))
+  expect(screen.queryByLabelText(/^\/new:/)).toBeNull()
+  expect(screen.getByLabelText(/^\/stop:/)).toBeTruthy()
+  const input = screen.getByPlaceholderText('Message, or @ a bot')
+  await typeAndSend(input, '/STOP')
+  expect(mockApi.stopGroup).toHaveBeenCalledWith('g1')
+  await typeAndSend(input, '/new')
+  expect(mockApi.newGroupSession).not.toHaveBeenCalled()
+  expect(mockApi.sendGroup).not.toHaveBeenCalled()
+})
+
+it('keeps group commands out of direct chats', async () => {
+  await openGroupChat('member', false, 'direct')
+  expect(screen.queryByLabelText('Commands')).toBeNull()
+})
+
 it('reopens a group with two interrupted files and clears the batch once its receipt is confirmed', async () => {
   store.clear()
   const files = ['one.txt', 'two.txt'].map(name => ({ name, uri: 'file:///' + name, type: 'text/plain' }))
@@ -370,4 +465,155 @@ it('keeps a refused group file ahead of the next batch across two manual retries
   expect(mockApi.sendGroupFiles.mock.calls.map(call => call[3])).toEqual([
     queue[0].sendId, queue[0].sendId, queue[0].sendId, queue[1].sendId,
   ])
+})
+
+it('sends only the selected queued file during a running group turn', async () => {
+  store.clear()
+  const queue = ['first.txt', 'second.txt'].map((name, index) => ({
+    id: 'local-q-' + index, sendId: 'stable-file-' + index, content: name, attachmentName: name,
+    files: [{ name, uri: 'file:///' + name, type: 'text/plain' }], caption: 'caption', speakerKind: 'user',
+    speakerName: 'You', status: 'pending', createdAt: new Date(Date.now() + index).toISOString(),
+  }))
+  store.set('gqueue:g1', queue)
+  mockApi = makeApi({
+    groupMessages: jest.fn(async () => ({ group: { id: 'g1', name: 'Team', members: [], people: [] },
+      conversationId: 'c1', messages: [], checks: [], turn: { running: true, id: 'first', startedAt: new Date().toISOString(), steps: [] } })),
+    sendGroupFiles: jest.fn().mockResolvedValue({ turnId: 'next' }),
+  })
+  await render(<SafeAreaProvider initialMetrics={metrics}><GroupScreen /></SafeAreaProvider>)
+  const buttons = await screen.findAllByText('Send now')
+  expect(mockApi.sendGroupFiles).not.toHaveBeenCalled()
+  // The transcript is inverted, so the newest message comes first.
+  await fireEvent.press(buttons[0])
+  await waitFor(() => expect(mockApi.sendGroupFiles).toHaveBeenCalledWith('g1', queue[1].files, 'caption', queue[1].sendId, true))
+  expect(mockApi.sendGroupFiles).toHaveBeenCalledTimes(1)
+  expect(store.get('gqueue:g1')).toEqual([expect.objectContaining({ id: queue[0].id })])
+})
+
+it('restores a file promoted before a crash behind the earlier waiting file', async () => {
+  store.clear()
+  const [first, second] = ['first.txt', 'second.txt'].map((name, index) => ({
+    id: 'local-q-' + index, sendId: 'stable-file-' + index, content: name, attachmentName: name,
+    files: [{ name, uri: 'file:///' + name, type: 'text/plain' }], speakerKind: 'user',
+    speakerName: 'You', status: 'pending', conv: 'c1', createdAt: new Date(Date.now() + index).toISOString(),
+  }))
+  store.set('gqueue:g1', [first])
+  store.set('journal:gfiles:g1', [{ id: second.sendId, item: second, at: Date.now() - 30_000 }])
+  mockApi = makeApi({
+    groupMessages: jest.fn(async () => ({ group: { id: 'g1', name: 'Team', members: [], people: [] },
+      conversationId: 'c1', messages: [], checks: [], turn: { running: true, id: 'active', startedAt: new Date().toISOString(), steps: [] } })),
+    sendStatuses: jest.fn(async () => ({ [second.sendId]: 'missing' })),
+  })
+  await render(<SafeAreaProvider initialMetrics={metrics}><GroupScreen /></SafeAreaProvider>)
+  await waitFor(() => expect(store.get('journal:gfiles:g1')).toEqual([]))
+  expect(store.get('gqueue:g1')).toEqual([expect.objectContaining({ id: first.id }), expect.objectContaining({ id: second.id })])
+  expect(mockApi.sendGroupFiles).not.toHaveBeenCalled()
+})
+
+describe('the community rules, before anything reaches the group', () => {
+  const groupWith = (overrides: Record<string, jest.Mock> = {}) =>
+    makeApi({
+      groupMessages: jest.fn(async () => ({
+        group: { id: 'g1', name: 'Team', role: 'owner', kind: 'group', members: [], people: [] },
+        conversationId: 'c1', checks: [], turn: null,
+        messages: [{ id: 'm1', speakerKind: 'user', content: 'Earlier', createdAt: new Date().toISOString() }],
+      })),
+      termsVersion: jest.fn(async () => ({ version: null })),
+      acceptTerms: jest.fn(async () => ({ ok: true })),
+      ...overrides,
+    })
+  const groupScreen = () => <SafeAreaProvider initialMetrics={metrics}><GroupScreen /></SafeAreaProvider>
+
+  it('not agreed: Send opens the rules and sends nothing, the message stays; agreed, the next Send sends it once', async () => {
+    store.clear()
+    clearDrafts()
+    mockRulesAgreed = false
+    mockApi = groupWith()
+    await render(groupScreen())
+    await screen.findByText(/Earlier/)
+    const input = screen.getByPlaceholderText('Message, or @ a bot')
+    await fireEvent.changeText(input, 'Hello team')
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Send'))
+    })
+    expect(await screen.findByLabelText('I agree')).toBeTruthy()
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('I agree'))
+    })
+    expect(mockApi.acceptTerms).toHaveBeenCalled()
+    // Agreeing sends nothing by itself: the message is still there, as typed.
+    await waitFor(() => expect(screen.queryByLabelText('I agree')).toBeNull())
+    expect(mockApi.sendGroup).not.toHaveBeenCalled()
+    expect(screen.getByPlaceholderText('Message, or @ a bot').props.value).toBe('Hello team')
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Send'))
+    })
+    await waitFor(() => expect(mockApi.sendGroup).toHaveBeenCalledTimes(1))
+    expect(mockApi.sendGroup.mock.calls[0][1]).toBe('Hello team')
+  })
+
+  it('Not now leaves everything as it was', async () => {
+    store.clear()
+    clearDrafts()
+    mockRulesAgreed = false
+    mockApi = groupWith()
+    await render(groupScreen())
+    await screen.findByText(/Earlier/)
+    await fireEvent.changeText(screen.getByPlaceholderText('Message, or @ a bot'), 'Hello team')
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Send'))
+    })
+    await act(async () => {
+      fireEvent.press(await screen.findByLabelText('Not now'))
+    })
+    expect(mockApi.acceptTerms).not.toHaveBeenCalled()
+    expect(mockApi.sendGroup).not.toHaveBeenCalled()
+    expect(screen.getByPlaceholderText('Message, or @ a bot').props.value).toBe('Hello team')
+  })
+
+  it('a queued line is not sent while the rules are not agreed: it stays, with a Retry that asks for them', async () => {
+    store.clear()
+    clearDrafts()
+    mockRulesAgreed = false
+    store.set('gqueue:g1', [{ id: 'local-q-0', sendId: 'stable-0', content: 'Queued words', speakerKind: 'user', speakerName: 'You', status: 'pending', createdAt: new Date().toISOString() }])
+    mockApi = groupWith()
+    await render(groupScreen())
+    await screen.findByText(/Earlier/)
+    const retry = await screen.findByText(/· Retry$/)
+    expect(mockApi.sendGroup).not.toHaveBeenCalled()
+    expect(store.get('gqueue:g1')).toEqual([expect.objectContaining({ id: 'local-q-0', sendId: 'stable-0' })])
+    // Retry asks for the rules, and only that.
+    await act(async () => {
+      fireEvent.press(retry)
+    })
+    await act(async () => {
+      fireEvent.press(await screen.findByLabelText('I agree'))
+    })
+    await waitFor(() => expect(screen.queryByLabelText('I agree')).toBeNull())
+    expect(mockApi.sendGroup).not.toHaveBeenCalled()
+    // Agreed: Retry sends it, once, with its own send id.
+    await act(async () => {
+      fireEvent.press(screen.getByText(/· Retry$/))
+    })
+    await waitFor(() => expect(mockApi.sendGroup).toHaveBeenCalledTimes(1))
+    expect(mockApi.sendGroup.mock.calls[0][1]).toBe('Queued words')
+    expect(mockApi.sendGroup.mock.calls[0][2]).toBe('stable-0')
+  })
+
+  it('agreed on another device: the server says so and nothing is asked', async () => {
+    store.clear()
+    clearDrafts()
+    mockRulesAgreed = false
+    mockApi = groupWith({ termsVersion: jest.fn(async () => ({ version: jest.requireActual('../src/moderation').TERMS_VERSION })) })
+    await render(groupScreen())
+    await screen.findByText(/Earlier/)
+    await waitFor(() => expect(mockApi.termsVersion).toHaveBeenCalled())
+    await act(async () => undefined)
+    await fireEvent.changeText(screen.getByPlaceholderText('Message, or @ a bot'), 'Hello team')
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Send'))
+    })
+    await waitFor(() => expect(mockApi.sendGroup).toHaveBeenCalledTimes(1))
+    expect(screen.queryByLabelText('I agree')).toBeNull()
+  })
 })

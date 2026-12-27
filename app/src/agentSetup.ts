@@ -1,12 +1,18 @@
 import { serverOrigin } from './independent'
 
 export type AgentSetup = { id: string; key: string; expires: number; pin?: string; until?: number }
-export type Permission = { label: string; chats: string[]; write: boolean; sendChats?: string[] }
+export type Permission = {
+  label: string
+  chats: string[]
+  write: boolean
+  sendChats?: string[]
+  allBots?: true
+}
 export type Agent = Permission & { id: string; expires: number }
 export type AgentAction =
-  | { action: 'agents'; scopeVersion: 2 }
+  | { action: 'agents'; scopeVersion: 2; supportsAllBots: true }
   | { action: 'revokeAgent'; id: string }
-  | ({ action: 'addAgent'; pair: true } & Permission)
+  | ({ action: 'addAgent'; pair: true; scopeVersion?: 3 } & Permission)
 export function mcpLink(origin: string, launch: boolean) {
   return serverOrigin(origin) + (launch ? '/api/tellsquad/launch/mcp' : '/api/tellsquad/v1/mcp')
 }
@@ -38,6 +44,8 @@ export function validateAgentResponse(action: string, v: any) {
         a.label.length <= 48 &&
         Array.isArray(a.chats) &&
         a.chats.length <= 100 &&
+        (a.allBots === undefined ||
+          (a.allBots === true && v.scopeVersion === 3 && !a.chats.length && a.sendChats === undefined)) &&
         (a.sendChats === undefined ||
           (Array.isArray(a.sendChats) &&
             a.sendChats.length <= a.chats.length &&

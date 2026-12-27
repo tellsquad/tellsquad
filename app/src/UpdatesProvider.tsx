@@ -11,6 +11,7 @@ import { checkAndFetch, newerApk, shouldAutoCheck, versionLabel, type ApkRelease
 import { usePalette } from './theme'
 import { updateHeld } from './updateHold'
 import { pushOpenedSince } from './pushOpened'
+import { IS_PLAY_BUILD } from './distribution'
 
 /**
  * When the app last opened or came back from the background; an update found within
@@ -55,7 +56,9 @@ const updatesModule: UpdatesModule = {
 // update's config (an update published from 0.5.1 says 0.5.1 on a 0.5.0 phone).
 const appVersion = installedVersion(Updates.runtimeVersion)
 
-const findNewerApk = () => (Platform.OS === 'android' ? newerApk(API_BASE_URL, appVersion) : Promise.resolve(null))
+// Never on the Google Play build: Play forbids updating outside Play (src/distribution.ts).
+const findNewerApk = () =>
+  Platform.OS === 'android' && !IS_PLAY_BUILD ? newerApk(API_BASE_URL, appVersion) : Promise.resolve(null)
 
 const currentLabel = () =>
   versionLabel({

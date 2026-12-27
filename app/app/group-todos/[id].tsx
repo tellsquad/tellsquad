@@ -17,6 +17,7 @@ import { toast } from '../../src/toast'
 import { Banner } from '../../src/ui'
 import type { GroupCheck, PickedFile, TodoFile } from '../../src/types'
 import { t } from '../../src/i18n'
+import { useLaunchTerms } from '../../src/launchModeration'
 
 /** Same limits as the server. */
 const MAX_TODO = 200
@@ -44,6 +45,9 @@ export default function GroupTodos() {
   const saving = useRef(false)
   /** Files picked for the to-do not added yet. */
   const [pending, setPending] = useState<PickedFile[]>([])
+  // Shared to-dos (and their files) reach everyone in the group: the community rules come first
+  // (agreed once; until then they open instead, and the person taps again).
+  const terms = useLaunchTerms()
   /** Where the attach sheet's files go: the new to-do, or one being edited. */
   const [attachTo, setAttachTo] = useState<'new' | string | null>(null)
   /** The to-do whose files are uploading. */
@@ -71,6 +75,7 @@ export default function GroupTodos() {
     // A to-do of only files is named after its first one.
     const v = text.trim() || pending[0]?.name.trim() || ''
     if (!v || adding) return
+    if (!terms.allowed()) return
     const asOf = api.session()
     setAdding(true)
     try {
@@ -136,6 +141,8 @@ export default function GroupTodos() {
   }
   const tick = async (c: GroupCheck) => {
     if (busy) return
+    // Done is told to the group, with my name: the community rules first. Undoing it is not.
+    if (!c.mine && !terms.allowed()) return
     setBusy(c.id)
     try {
       await api.setGroupCheck(id, c.id, !c.mine)
@@ -169,6 +176,7 @@ export default function GroupTodos() {
       setEditing(null)
       return
     }
+    if (!terms.allowed()) return
     saving.current = true
     setBusy(checkId)
     try {
@@ -248,7 +256,8 @@ export default function GroupTodos() {
       {/* Files change at once (each is its own upload); the text changes on Save. */}
       <TodoFileChips files={c.files ?? []} onRemove={(f) => void removeFile(c, f)} disabled={uploading !== null} />
       <Pressable
-        onPress={() => setAttachTo(c.id)}
+        // Files go straight onto the to-do once picked: the rules are agreed before the picker opens.
+        onPress={() => terms.allowed() && setAttachTo(c.id)}
         disabled={uploading !== null || (c.files?.length ?? 0) >= MAX_TODO_FILES}
         accessibilityRole="button"
         accessibilityLabel={t('check.attach')}
@@ -390,6 +399,7 @@ export default function GroupTodos() {
         ) : null}
       </ScrollView>
       <AttachSheet visible={attachTo !== null} title={t('check.attachTitle')} onPick={(k) => void pick(k)} onClose={() => setAttachTo(null)} />
+      {terms.element}
     </KeyboardAvoidingView>
   )
 }
