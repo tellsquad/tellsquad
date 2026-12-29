@@ -31,7 +31,7 @@ export const IS_LEGACY_APP = legacyApp()
 
 /**
  * This app's own link scheme, without "://". On the Mac the window says which build it is in
- * (the last Bot Inbox build, 0.5.28, still owns botinbox://; mobile/bot-inbox-desktop/preload.js).
+ * (the last Bot Inbox build, 0.5.28, still owns botinbox://; desktop/preload.js).
  */
 function desktopScheme(): string | null {
   if (Platform.OS !== 'web' || typeof window === 'undefined') return null

@@ -5,6 +5,7 @@ import { ActivityIndicator, FlatList, Image, Keyboard, KeyboardAvoidingView, Lin
 import { Alert } from '../../src/notice'
 import { toast } from '../../src/toast'
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router'
+import { DesktopChatShell } from '../../src/DesktopShell'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import * as Clipboard from 'expo-clipboard'
 import Ionicons from '@expo/vector-icons/Ionicons'
@@ -17,6 +18,8 @@ import { ActionSheet, type SheetOption } from '../../src/ActionSheet'
 import { TextPrompt } from '../../src/TextPrompt'
 import { limitMb, pickDocuments, pickFiles } from '../../src/pickFile'
 import { takeDelivery } from '../../src/share'
+import { CsvExcerpt, CsvSheet, savedFileLabels, useCsvPreview } from '../../src/SavedCsv'
+import { MAX_SAVED_CSV_BYTES } from '../../shared/filePreview'
 import { pasteImageFile, usePastedPicture, useClipboardImage, type PasteResult } from '../../src/pasteImage'
 import { useWebFileIntake } from '../../src/webFileIntake'
 import { downloadBlobUrl } from '../../src/desktopDownload'
@@ -74,9 +77,12 @@ export default function SavedChatScreen() {
   const [editingNote, setEditingNote] = useState<FileBotFile | null>(null)
   const [renaming, setRenaming] = useState<FileBotFile | null>(null)
   const [viewing, setViewing] = useState<FileBotFile | null>(null)
+  const [csvId, setCsvId] = useState<string | null>(null)
   const [botMenu, setBotMenu] = useState(false)
   const [renamingBot, setRenamingBot] = useState(false)
   const all = useMemo(() => items.data?.files ?? [], [items.data])
+  const csvFile = csvId ? all.find(file => file.id === csvId) : undefined
+  const labelFor = useMemo(() => savedFileLabels(all.filter(file => file.kind === 'file').map(file => file.name)), [all])
   const [focusId, setFocusId] = useState<string | null>(null)
   const listRef = useRef<FlatList<FileBotFile>>(null)
   const [jumpTo, setJumpTo] = useState<string | null>(null)
@@ -84,8 +90,11 @@ export default function SavedChatScreen() {
   const list = useMemo(() => inChat ? all : filterSaved(all, tab, query), [all, tab, query, inChat])
   const jumpIndex = jumpTo ? list.findIndex((f) => f.id === jumpTo) : -1
   const visibleIds = useRef(new Set<string>())
-  const trackVisible = useCallback(({ viewableItems }: { viewableItems: Array<{ key: string }> }) => {
+  const [visibleCsv, setVisibleCsv] = useState<string[]>([])
+  const trackVisible = useCallback(({ viewableItems }: { viewableItems: Array<{ key: string; item: FileBotFile }> }) => {
     visibleIds.current = new Set(viewableItems.map((row) => row.key))
+    const ids = viewableItems.filter(({ item }) => item.kind === 'file' && fileKind(item.name) === 'CSV' && item.size <= MAX_SAVED_CSV_BYTES).map(row => row.key)
+    setVisibleCsv(previous => previous.length === ids.length && previous.every((key, index) => key === ids[index]) ? previous : ids)
   }, [])
   const showResult = (id: string | null) => {
     Keyboard.dismiss()
@@ -270,7 +279,7 @@ export default function SavedChatScreen() {
       [],
     ),
   )
-  const anyOverlay = !!(sheet || linkFor || editingNote || renaming || viewing || botMenu || renamingBot || attaching)
+  const anyOverlay = !!(sheet || linkFor || editingNote || renaming || viewing || csvFile || botMenu || renamingBot || attaching)
   // Layout effect: counted in the same commit the overlay appears in, not a frame later.
   useLayoutEffect(() => {
     if (anyOverlay) moves.current += 1
@@ -414,7 +423,7 @@ export default function SavedChatScreen() {
     { key: 'links', label: t('saved.tabLinks') },
   ]
 
-  return (
+  const content = (
     <SafeAreaView style={{ flex: 1, backgroundColor: p.groupedBg }} edges={['top', 'bottom']}>
       <Stack.Screen options={{ headerShown: false }} />
       <ChatHeader
@@ -505,7 +514,8 @@ export default function SavedChatScreen() {
                   <View style={{ marginTop: 6 }}>
                     {newDay ? <DaySeparator label={dayLabel(item.createdAt, now)} /> : null}
                     <View style={newDay ? { marginTop: 6 } : null}>
-                      <SavedItem fileBotId={id} item={item} highlighted={focusId === item.id} onOpen={() => openSavedItem(item)} onMenu={() => setSheet(item)} />
+                      <SavedItem fileBotId={id} item={item} label={item.kind === 'file' ? labelFor(item.name) : ''} highlighted={focusId === item.id} loadCsv={visibleCsv.includes(item.id)}
+                        onPreview={() => setCsvId(item.id)} onOpen={() => openSavedItem(item)} onMenu={() => setSheet(item)} />
                       {!inChat && (query.trim() || tab !== 'all') ? (
                         <Pressable accessibilityRole="button" onPress={() => showResult(item.id)} style={[styles.contextAction, styles.jump, { backgroundColor: p.card }]}>
                           <Ionicons name="return-down-forward" size={16} color={p.primary} />
@@ -560,6 +570,7 @@ export default function SavedChatScreen() {
       {viewing ? (
         <SavedPictureViewer fileBotId={id} item={viewing} onClose={() => setViewing(null)} />
       ) : null}
+      {csvFile ? <CsvSheet key={csvFile.id} fileBotId={id} file={csvFile} name={labelFor(csvFile.name)} onClose={() => setCsvId(null)} /> : null}
       <ActionSheet
         visible={!!sheet}
         title={sheet?.kind === 'file' ? sheet.name : undefined}
@@ -645,13 +656,22 @@ export default function SavedChatScreen() {
       {terms.element}
     </SafeAreaView>
   )
+  return Platform.OS === 'ios' && Platform.isPad
+    ? <DesktopChatShell kind="chats" activeId={`saved:${id}`}>{content}</DesktopChatShell>
+    : content
 }
 
 /** One saved item as the person's own bubble: a note, a picture, or a file row. */
-function SavedItem({ fileBotId, item, highlighted, onOpen, onMenu }: { highlighted: boolean; fileBotId: string; item: FileBotFile; onOpen: () => void; onMenu: () => void }) {
+function SavedItem({ fileBotId, item, label, highlighted, loadCsv, onPreview, onOpen, onMenu }: {
+  label: string
+  highlighted: boolean; fileBotId: string; item: FileBotFile; loadCsv: boolean
+  onPreview: () => void; onOpen: () => void; onMenu: () => void
+}) {
   const outline = useContext(WallpaperBubbles)?.outline
   const p = usePalette()
   const picture = isSavedPicture(item)
+  const csv = item.kind === 'file' && !picture && fileKind(item.name) === 'CSV'
+  const preview = useCsvPreview(fileBotId, item, csv && loadCsv, false)
   const meta = (
     <Text style={[styles.meta, { color: p.mineMeta }]} numberOfLines={1}>
       {item.source ? `${t('saved.from', { source: item.source })} · ` : ''}
@@ -660,7 +680,7 @@ function SavedItem({ fileBotId, item, highlighted, onOpen, onMenu }: { highlight
   )
   return (
     <Pressable
-      onPress={item.kind === 'note' ? undefined : onOpen}
+      onPress={item.kind === 'note' ? undefined : csv && preview ? onPreview : onOpen}
       onLongPress={onMenu} {...rightClick(onMenu)}
       delayLongPress={350}
       accessibilityHint={t('saved.longPress')}
@@ -676,12 +696,15 @@ function SavedItem({ fileBotId, item, highlighted, onOpen, onMenu }: { highlight
             <Text style={styles.kindText} numberOfLines={1}>{fileKind(item.name).slice(0, 4)}</Text>
           </View>
           <View style={{ flexShrink: 1, marginLeft: 10 }}>
-            <Text style={{ color: p.text, fontSize: 15, fontWeight: '600' }} numberOfLines={2}>{item.name}</Text>
-            <Text style={{ color: p.mineMeta, fontSize: 12, marginTop: 2 }}>{formatBytes(item.size)}</Text>
+            <Text style={{ color: p.text, fontSize: 15, fontWeight: '600' }} numberOfLines={2} ellipsizeMode="middle">{label}</Text>
+            <Text style={{ color: p.mineMeta, fontSize: 12, marginTop: 2 }}>
+              {formatBytes(item.size)}{csv && preview ? ' · ' + t('saved.csvSize', { rows: preview.rowCount, columns: preview.columns }) : ''}
+            </Text>
           </View>
         </View>
       )}
-      <View style={picture ? { paddingHorizontal: 6, paddingBottom: 2 } : null}>{meta}</View>
+      {csv && preview ? <CsvExcerpt data={preview} meta={meta} /> :
+        <View style={picture ? { paddingHorizontal: 6, paddingBottom: 2 } : null}>{meta}</View>}
     </Pressable>
   )
 }

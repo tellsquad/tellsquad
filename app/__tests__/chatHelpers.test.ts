@@ -18,7 +18,7 @@ describe('day and time helpers', () => {
 
 describe('mentions', () => {
   it('strips spaces and punctuation like the server does', () => {
-    expect(mentionHandle('Bot 41777')).toBe('Bot41777')
+    expect(mentionHandle('Bot 20105')).toBe('Bot20105')
     expect(mentionHandle('Ana & Bo')).toBe('AnaBo')
     expect(mentionHandle('my-bot_2')).toBe('my-bot_2')
     expect(mentionHandle('研究员 小助手')).toBe('研究员小助手')
@@ -36,11 +36,11 @@ describe('mentions', () => {
     expect(mentionMatches('he', members).map((m) => m.name)).toEqual(['Hermes', 'Sales Helper', 'Archer'])
   })
   it('finds bots by digits or letters anywhere in their handle', () => {
-    const hermes = { name: 'Hermes-41777' }
-    const other = { name: 'Hermes 40486' }
-    const members = [hermes, { name: 'OpenClaw 40816' }, other]
-    expect(mentionMatches('417', members)).toEqual([hermes])
-    expect(mentionMatches('777', members)).toEqual([hermes])
+    const hermes = { name: 'Hermes-20105' }
+    const other = { name: 'Hermes 20103' }
+    const members = [hermes, { name: 'OpenClaw 20104' }, other]
+    expect(mentionMatches('105', members)).toEqual([hermes])
+    expect(mentionMatches('0105', members)).toEqual([hermes])
     expect(mentionMatches('rMe', members)).toEqual([hermes, other])
     expect(mentionMatches('99', members)).toEqual([])
     expect(resolveHandle('11', members)).toEqual([])

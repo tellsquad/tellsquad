@@ -1294,6 +1294,7 @@ export default function GroupScreen() {
               humanReply={item.speakerKind === 'user'}
               galleryId={item.id}
               mine={mine}
+              botReply={item.speakerKind === 'bot'}
               text={item.content}
               attachmentUrl={item.attachmentUrl}
               attachmentName={item.attachmentName}

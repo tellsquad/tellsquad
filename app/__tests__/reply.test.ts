@@ -4,8 +4,8 @@ import { replyBody, replyTarget, splitReply, withReply } from '../src/reply'
 
 describe('reply', () => {
   it('quotes a message on one short line', () => {
-    const t = replyTarget('Hermes-41777', '完成了，周报已生成。\n\n**合计**5页')
-    expect(t).toEqual({ name: 'Hermes-41777', excerpt: '完成了，周报已生成。 合计 5页' })
+    const t = replyTarget('Hermes-20105', '完成了，周报已生成。\n\n**合计**5页')
+    expect(t).toEqual({ name: 'Hermes-20105', excerpt: '完成了，周报已生成。 合计 5页' })
   })
 
   it('cuts a long message and keeps a file-only message by name', () => {
@@ -20,10 +20,10 @@ describe('reply', () => {
   })
 
   it('reads back what it wrote', () => {
-    const t = replyTarget('Open: Claw\n40194', 'the second chapter')
+    const t = replyTarget('Open: Claw\n20106', 'the second chapter')
     const sent = withReply(t, 'make this one longer\nplease')
-    expect(sent).toBe('> Open Claw 40194: the second chapter\n\nmake this one longer\nplease')
-    expect(splitReply(sent)).toEqual({ quote: { name: 'Open Claw 40194', excerpt: 'the second chapter' }, body: 'make this one longer\nplease' })
+    expect(sent).toBe('> Open Claw 20106: the second chapter\n\nmake this one longer\nplease')
+    expect(splitReply(sent)).toEqual({ quote: { name: 'Open Claw 20106', excerpt: 'the second chapter' }, body: 'make this one longer\nplease' })
   })
 
   it('leaves ordinary text and markdown quotes alone', () => {
@@ -36,7 +36,7 @@ describe('reply', () => {
   })
 
   it('previews the reply words, or who was answered when there are none', () => {
-    expect(replyBody('> Hermes-41777: done\n\nmake it longer')).toBe('make it longer')
+    expect(replyBody('> Hermes-20105: done\n\nmake it longer')).toBe('make it longer')
     expect(replyBody('> @Writer: 📎 a.jpg')).toBe('Replied to Writer')
     expect(replyBody('plain')).toBe('plain')
   })

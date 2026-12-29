@@ -1,5 +1,5 @@
 import { useChatMenu } from '../../src/useListMenus'
-import { PinMark, pinsFirst } from '../../src/listActions'
+import { PinMark, inPinOrder } from '../../src/listActions'
 import { isRemoved, useRemovedChats, withInstanceMutes } from '../../src/listPreferences'
 import { followUpReason } from '../../src/followUp'
 import { rightClick } from '../../src/rightClick'
@@ -11,8 +11,9 @@ import { router, useFocusEffect } from 'expo-router'
 import * as WebBrowser from 'expo-web-browser'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useApi } from '../../src/auth'
-import { botRowStatus, isMuted, isSilentReply, pinnedFirst, statusWord } from '../../src/chatList'
+import { botRowStatus, isMuted, isSilentReply, statusWord } from '../../src/chatList'
 import { useDesktopRail } from '../../src/DesktopShell'
+import { MiniAppDrawerButton } from '../../src/miniApp/MiniAppList'
 import { openBot } from '../../src/navigation'
 import { errorMessage, stamper, useLoad, useNow } from '../../src/hooks'
 import { shortTime } from '../../src/format'
@@ -22,13 +23,15 @@ import { parentOf } from '../../src/subBots'
 import { CHAT_FONT_CAP, TYPE_LABELS, TYPE_ORDER, usePalette } from '../../src/theme'
 import { API_BASE_URL } from '../../src/config'
 import { tabToRestore } from '../../src/lastTab'
-import { baselineChats, useChatSeen } from '../../src/chatSeen'
+import { toast } from '../../src/toast'
+import { markAllRead, useChatReadPoints } from '../../src/markAllRead'
+import { baselineChats } from '../../src/chatSeen'
 import { onAlertsReadConfirmed, useAlertReads, withAlertReads } from '../../src/alertReads'
 import { BotAvatar, Badge, Banner, StatusMark, FilterChip as Chip, FilterChipBar, Empty, LargeTitle, ListSearch, SettingsButton, SmallButton } from '../../src/ui'
 import type { BotType, FileBot, InboxBot } from '../../src/types'
 import { chatRowKey, isUnreadFriend, withSavedChats, type ChatRow } from '../../src/savedChat'
 import { PersonAvatar, useFriends } from '../../src/friendsUi'
-import { markGroupSeen, useGroupSeen } from '../../src/groupSeen'
+import { markGroupSeen } from '../../src/groupSeen'
 import type { Friend } from '../../src/types'
 import { SavedAvatar } from '../../src/SavedAvatar'
 import { t, tn } from '../../src/i18n'
@@ -69,8 +72,7 @@ function Chats() {
   // Friends' chats sit among the bots too, once a line was written.
   const friendsLoad = useFriends(8_000)
   const allFriends = useMemo(() => friendsLoad.data?.friends ?? [], [friendsLoad.data])
-  const pins = useMemo(() => data?.pins ?? [], [data])
-  const allBots = useMemo(() => pinnedFirst(withAlertReads(withInstanceMutes(data?.bots ?? []), alertReads), pins), [data, pins, alertReads])
+  const allBots = useMemo(() => withAlertReads(withInstanceMutes(data?.bots ?? []), alertReads), [data, alertReads])
   const bots = useMemo(() => allBots.filter(b => !isRemoved(removed, b.key, b.lastMessage?.at)), [allBots, removed])
   const friends = useMemo(() => allFriends.filter(f => !isRemoved(removed, 'friend:' + f.userId, f.lastMessage?.at)), [allFriends, removed])
   const removedCount = allBots.length - bots.length + allFriends.length - friends.length
@@ -96,15 +98,16 @@ function Chats() {
   }, [api, savedQuery, saved.data?.fileBots.length, searchAttempt]))
   const activeSearch = savedQuery && search?.query === savedQuery ? search : null
   const searchingSaved = !!savedQuery && !!saved.data?.fileBots.length && !activeSearch
-  const groupSeen = useGroupSeen()
-  const friendsUnread = friends.filter((f) => isUnreadFriend(f, groupSeen)).length
+  const { groupSeen, chatSeen, pending } = useChatReadPoints()
+  const unreadFriends = friends.filter(f => isUnreadFriend(f, groupSeen))
+  const friendsUnread = unreadFriends.length
 
-  const { local, sheet, setMenuFor, followUps, processing, setFollow, markRead, restore } = useChatMenu(
+  const { pins, sheet, setMenuFor, followUps, processing, setFollow, markRead, restore } = useChatMenu(
     botsLoad, saved, now, () => setFilter('all'),
     filter === 'removed' ? () => { setFilter('all'); setQuery('') } : undefined,
   )
-  const chatSeen = useChatSeen()
-  const unread = bots.filter((bot) => isUnreadChat(bot, chatSeen)).length + friendsUnread
+  const unreadBots = bots.filter(bot => isUnreadChat(bot, chatSeen))
+  const unread = unreadBots.length + friendsUnread
   // The tab's number follows this list at once (muted bots left out there).
   // Stamped with when the list was asked for: while this tab
   // is not on screen its copy goes stale, and must not go over the tab bar's newer number.
@@ -143,8 +146,7 @@ function Chats() {
               (!q || f.nickname?.toLowerCase().includes(q) || f.name.toLowerCase().includes(q) || f.handle.includes(q) || (f.lastMessage?.text ?? '').toLowerCase().includes(q)),
           )
     const rows = withSavedChats(matching, pins, savedShown, friendsShown)
-    const isPinned = (row: ChatRow) => row.kind === 'bot' ? pins.includes(row.bot.key) : local.pins.includes(chatRowKey(row))
-    if (filter !== 'follow') return pinsFirst(rows, isPinned)
+    if (filter !== 'follow') return inPinOrder(rows, pins, chatRowKey)
     // Keep the inbox order within each priority. Put explicit requests for me first.
     const priority = (row: ChatRow) => {
       const reason = row.kind === 'bot' ? followUpReason(followUps, row.bot.key, row.bot.lastMessage)
@@ -152,8 +154,8 @@ function Chats() {
       if (reason === 'follow.yours' || reason === 'follow.yourReview' || reason === 'follow.marked') return 0
       return reason === 'follow.customer' ? 2 : 1
     }
-    return pinsFirst(rows.sort((a, b) => priority(a) - priority(b)), isPinned)
-  }, [bots, query, filter, saved.data, activeSearch, pins, chatSeen, friends, groupSeen, followUps, local.pins, allBots, allFriends, removed])
+    return inPinOrder(rows.sort((a, b) => priority(a) - priority(b)), pins, chatRowKey)
+  }, [bots, query, filter, saved.data, activeSearch, pins, chatSeen, friends, groupSeen, followUps, allBots, allFriends, removed])
 
   const followCount = bots.filter(b => followUpReason(followUps, b.key, b.lastMessage)).length +
     friends.filter(f => followUpReason(followUps, 'friend:' + f.userId, f.lastMessage)).length
@@ -173,7 +175,25 @@ function Chats() {
 
   const header = (
     <View>
-      <LargeTitle title={t('chats.title')} subtitle={headerSubtitle} right={desktopRail ? undefined : <SettingsButton />} />
+      <LargeTitle title={t('chats.title')} subtitle={headerSubtitle} left={desktopRail ? undefined : <MiniAppDrawerButton />} right={
+        <View style={{ flexDirection: 'row' }}>
+          {unread > 0 && !pending && filter !== 'removed' && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('chats.markAllRead')}
+              ref={node => { if (Platform.OS === 'web' && node) (node as unknown as HTMLElement).title = t('chats.markAllRead') }}
+              onPress={() => markAllRead(api, unreadBots, unreadFriends, error => {
+                if (error) toast(errorMessage(error))
+                void refresh()
+              })}
+              style={({ pressed }) => ({ width: 44, height: 44, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
+            >
+              <Ionicons name="checkmark-done" size={24} color={p.primary} />
+            </Pressable>
+          )}
+          {!desktopRail && <SettingsButton />}
+        </View>
+      } />
       <ListSearch value={query} onChangeText={setQuery} placeholder={searchPlaceholder} />
       <FilterChipBar>
         <Chip label={t('chats.all')} active={filter === 'all'} onPress={() => setFilter('all')} />
@@ -222,7 +242,7 @@ function Chats() {
         keyboardShouldPersistTaps="handled"
         renderItem={({ item }) => {
           const onOptions = () => setMenuFor(item)
-          const pinned = filter !== 'removed' && (item.kind === 'bot' ? pins : local.pins).includes(chatRowKey(item))
+          const pinned = filter !== 'removed' && pins.includes(chatRowKey(item))
           if (item.kind === 'saved') return <SavedRow pinned={pinned} onOptions={onOptions} fileBot={item.fileBot} now={now} match={activeSearch?.matches.get(item.fileBot.id)} query={savedQuery} />
           const bot = item.kind === 'bot' ? item.bot : null
           const friend = item.kind === 'friend' ? item.friend : null
@@ -266,6 +286,14 @@ function Chats() {
           )
         }}
       />
+      {pending && (
+        <View style={[styles.readNotice, { backgroundColor: p.pill }]}>
+          <Text accessibilityLiveRegion="polite" style={{ flexShrink: 1, color: p.onPill }}>{t('chats.markedAllRead')}</Text>
+          <Pressable accessibilityRole="button" onPress={pending.undo} style={{ justifyContent: 'center', minHeight: 44, paddingHorizontal: 12 }}>
+            <Text style={{ color: p.onPill, fontWeight: '700' }}>{t('check.undo')}</Text>
+          </Pressable>
+        </View>
+      )}
       {sheet}
     </SafeAreaView>
   )
@@ -420,6 +448,10 @@ function BotRow({ bot, parentName, now, pinned, seenAt, onOptions, unread, descr
 const AVATAR = 52
 
 const styles = StyleSheet.create({
+  readNotice: {
+    position: 'absolute', bottom: 12, alignSelf: 'center', maxWidth: '94%', borderRadius: 14,
+    flexDirection: 'row', alignItems: 'center', paddingStart: 16, paddingEnd: 4, gap: 8,
+  },
   row: { flexDirection: 'row', alignItems: 'center', paddingLeft: 12 },
   queueRow: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, paddingEnd: 8, gap: 4 },
   queueAction: { minWidth: 48, maxWidth: 76, minHeight: 38, paddingHorizontal: 7, paddingVertical: 4, justifyContent: 'center', alignItems: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: 9 },

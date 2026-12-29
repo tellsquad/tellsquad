@@ -1,8 +1,8 @@
-# Tellsquad for Mac (formerly Bot Inbox)
+# Tellsquad desktop (formerly Bot Inbox)
 
 Renamed 2026-11-22: bundle id `com.tellsquad.desktop` (was `com.openclawlaunch.botinbox.desktop`), link scheme `tellsquad://` (was `botinbox://`). The last Bot Inbox release (0.5.28) installs Tellsquad.app in its own place, and Tellsquad copies the old `Bot Inbox` data folder on its first start, so nobody is signed out. Tellsquad releases go to `tellsquad-mac.json`; `mac.json` stays the old app's.
 
-The phone app's screens in a Mac window. Nothing here is a second app: the window shows the
+The phone app's screens in a desktop window. Nothing here is a second app: the window shows the
 web export of `../app` (same screens, same API), and `main.js` is the shell around it.
 
 ## What the shell does
@@ -21,6 +21,20 @@ web export of `../app` (same screens, same API), and `main.js` is the shell arou
   is open it checks the chat and group lists every 20 seconds (`../app/src/desktopNotify.ts`).
   It counts unmuted conversations with unread alerts or completed replies, plus unread groups.
   Reading a reply clears its count immediately. A closed app shows nothing.
+
+## Windows updates
+
+Starting with Windows 0.7.72, the official per-user x64 NSIS installation checks
+`tellsquadWindows` at startup and every 30 minutes. It stages the installer in the
+app data folder, verifies its size and SHA-256, and checks the hash again before
+running it on exit. Restart opens the app again. Older copies need a one-time
+installer upgrade. Unpacked builds and test profiles never install updates.
+
+For Windows releases keep the one-click per-user target, package name
+`bot-inbox-desktop`, and `Tellsquad.exe` executable name. Publish the versioned
+installer before switching `tellsquad-windows.json`. Each release needs a higher
+three-part desktop version. Run `node --test updater.test.js` in this folder to
+exercise the updater with a mock installer.
 
 ## Build
 

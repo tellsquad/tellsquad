@@ -61,11 +61,11 @@ export function fitWidths(natural: readonly number[], avail: number): number[] {
 
 export const MAX_BUBBLE_WIDTH = 680
 
-/**
- * The widest a bubble's text can be on a screen this wide: 88% of the chat (8 px list
- * margins each side), less 10 px padding and room for an urgent bubble's 1 px border each side. Used only
- * until the bubble itself is measured.
- */
-export function bubbleRoom(screenW: number): number {
-  return Math.max(0, Math.floor(Math.min((screenW - 16) * 0.88, MAX_BUBBLE_WIDTH) - 22))
+export const COMPACT_BUBBLE = { width: 88, padding: 10 }
+export const READING_BUBBLE = { width: 95, padding: 16 }
+
+/** Before measurement, allow for 8px list margins and up to 1px of border on each side. */
+export function bubbleRoom(screenW: number, reading = false): number {
+  const { width, padding } = reading ? READING_BUBBLE : COMPACT_BUBBLE
+  return Math.max(0, Math.floor(Math.min((screenW - 16) * width / 100, MAX_BUBBLE_WIDTH) - 2 * (padding + 1)))
 }

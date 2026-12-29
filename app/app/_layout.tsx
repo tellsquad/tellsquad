@@ -10,6 +10,7 @@ import { AuthProvider, useApi, useAuth } from '../src/auth'
 import { PushProvider } from '../src/PushProvider'
 import { DesktopNotifier } from '../src/DesktopNotifier'
 import { NoticeHost } from '../src/NoticeHost'
+import { ChatOpenPathTracker } from '../src/ChatOpenPathTracker'
 import { DESKTOP_RAIL_WIDTH } from '../src/DesktopShell'
 import { resetPendingSubBots } from '../src/pendingSubBots'
 import { SubBotReadyBar } from '../src/SubBotProgress'
@@ -174,6 +175,8 @@ function RootStack() {
           <Stack.Screen name="blocked" options={{ headerShown: !desktopRail, title: t('block.title') }} />
           <Stack.Screen name="settings" options={{ headerShown: !desktopRail, title: t('common.settings') }} />
           <Stack.Screen name="share" options={{ presentation: 'modal', headerShown: true, title: t('share.title') }} />
+          <Stack.Screen name="mini-app/[id]" options={{ headerShown: true, title: t('mini.title') }} />
+          <Stack.Screen name="new-mini-app" options={{ presentation: 'modal', headerShown: true, title: t('mini.new') }} />
         </Stack.Protected>
         <Stack.Protected guard={!signedIn} redirectTo="/">
           <Stack.Screen name="sign-in" />
@@ -187,6 +190,7 @@ function RootStack() {
       </Stack>
       {/* Brief lines and, in the Mac app, dialogs: over every screen, signed in or out. */}
       <NoticeHost />
+      <ChatOpenPathTracker />
       {signedIn ? (
         <FloatingBars>
           <SubBotReadyBar />

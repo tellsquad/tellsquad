@@ -250,7 +250,7 @@ export function reconcileUnsent<T extends Checkable, M extends { id: string }>(
 }
 
 /**
- * The server keeps a send id 30 days (src/lib/botInbox/sendOnce.ts). A send older than this is no
+ * The server keeps a send id 30 days. A send older than this is no
  * longer offered for Retry: past that window the server could not tell it had it, so a retry might
  * be a second copy. An id says when it was made (src/api.ts newSendId); one that does not is kept.
  */

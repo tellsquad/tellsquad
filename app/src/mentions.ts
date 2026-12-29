@@ -1,5 +1,5 @@
 // Group @mentions, kept pure so they are unit-tested against the server's rules
-// (mentionHandle / mentionSuggestions in src/lib/chat/groupTurn.ts).
+// (mentionHandle / mentionSuggestions on the server).
 
 // Unicode property escapes, exactly like the server. Built at runtime so an engine
 // without them falls back to an ASCII rule instead of failing to load the bundle.
@@ -16,7 +16,7 @@ const WORD_SPLIT = unicodeOr('[^\\p{L}\\p{N}_-]+', /[^A-Za-z0-9_\u00C0-\uFFFF-]+
 
 /**
  * The handle a mention must use: only letters, numbers, "_" and "-" survive
- * ("Bot 41777" -> "Bot41777"). An unresolved mention silently goes to the
+ * ("Bot 20105" -> "Bot20105"). An unresolved mention silently goes to the
  * front door instead, so this must match the server exactly.
  */
 export function mentionHandle(name: string): string {
@@ -84,7 +84,7 @@ const MENTION = unicodeOr('@([\\p{L}\\p{N}_-]+)', /@([A-Za-z0-9_À-￿-]+)/g)
 export type MentionPart<T> = { text: string } | { mention: T; raw: string }
 
 /**
- * Splits a message so "@OpenClaw40129" can be drawn as the member it addresses ("@OpenClaw 40129"
+ * Splits a message so "@OpenClaw20101" can be drawn as the member it addresses ("@OpenClaw 20101"
  * in that bot's colour). Only a handle that resolves to exactly one member, by the server's rule,
  * becomes a mention; anything else stays text.
  */

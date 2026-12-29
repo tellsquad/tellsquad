@@ -71,6 +71,7 @@ export default function GroupConversation() {
                 {showName ? <Text style={[styles.name, { color: p.secondary }]}>{item.speakerName}</Text> : null}
                 <Bubble
                   mine={mine}
+                  botReply={item.speakerKind === 'bot'}
                   text={item.content}
                   attachmentUrl={item.attachmentUrl}
                   attachmentName={item.attachmentName}

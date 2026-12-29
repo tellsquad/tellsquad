@@ -47,6 +47,11 @@ describe('table layout', () => {
 })
 
 describe('bubbleRoom', () => {
+  it('accounts for the wider reply and its inset on phones and desktops', () => {
+    expect(bubbleRoom(393, true)).toBe(324)
+    expect(bubbleRoom(1000, true)).toBe(646)
+  })
+
   it('keeps report columns readable and scrollable on a phone before measurement', () => {
     const room = bubbleRoom(393)
     expect(room).toBe(309)

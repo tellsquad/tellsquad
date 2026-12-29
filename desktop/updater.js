@@ -1,6 +1,6 @@
-// Updates for Bot Inbox for Mac. The phone's over-the-air updates cannot reach this app (its
+// Desktop updates for Tellsquad. The phone's over-the-air updates cannot reach this app (its
 // screens are copied in at build time), so it updates as a whole: the server names the newest
-// Mac build, this downloads it, checks it, and swaps it in for the running copy when the app
+// desktop build, this downloads it, checks it, and swaps it in for the running copy when the app
 // restarts or quits. A copy launched from the disk image, or from a folder this user cannot
 // write to, is left alone; it is updated by hand as before.
 const { app, net } = require('electron')
@@ -12,7 +12,7 @@ const fs = require('fs')
 // 2026-12-09). original-fs is the plain Node fs, which sees app.asar as the file it is.
 const ofs = require('original-fs')
 const path = require('path')
-const { Readable } = require('stream')
+const { Readable, Transform } = require('stream')
 const { pipeline } = require('stream/promises')
 const { execFile, spawn } = require('child_process')
 
@@ -30,6 +30,20 @@ const OWN = require('./package.json').productName === 'Tellsquad' ? TELLSQUAD : 
 // day (one Mac skipped two releases). A check is one small request; a staged update ends them.
 const CHECK_EVERY_MS = 30 * 60_000
 const FIRST_CHECK_MS = 20_000
+const WINDOWS = process.platform === 'win32'
+// A hung request must not hold the shared check promise forever. Keep redirects
+// disabled for the installer and the manifest that authenticates its bytes.
+const windowsFetch = (timeout) => WINDOWS ? { redirect: 'error', signal: AbortSignal.timeout(timeout) } : {}
+const WINDOWS_DOWNLOAD = '/api/mobile/app-download/tellsquad-windows'
+
+// Only the per-user NSIS install. A test profile or an unpacked copy must never
+// run an installer against the user's real app.
+function installedWindowsCopy() {
+  const local = process.env.LOCALAPPDATA
+  if (!local || process.env.BOT_INBOX_USER_DATA || OWN !== TELLSQUAD || process.arch !== 'x64') return false
+  const exe = path.join(local, 'Programs', 'bot-inbox-desktop', 'Tellsquad.exe')
+  return path.relative(exe, process.execPath) === ''
+}
 
 /**
  * Where updates come from. A test profile (BOT_INBOX_USER_DATA) may point it at a local
@@ -44,6 +58,7 @@ const OFFICIAL_BUILD = new URL(require('./package.json').apiOrigin).origin === '
 let ready = null
 let running = null
 let installing = false
+let windowsQuitRequested = false
 const listeners = new Set()
 
 const stagingDir = () => path.join(app.getPath('userData'), 'update')
@@ -91,14 +106,14 @@ function removeStaging(dir) {
   ofs.rmSync(dir, { recursive: true, force: true })
 }
 
-async function download(url, zip, sha256) {
+async function download(url, zip, sha256, expectedSize) {
   let have = 0
   for (let attempt = 0; attempt < 8; attempt++) {
     if (attempt) await new Promise((r) => setTimeout(r, 15_000))
     const headers = have ? { Range: `bytes=${have}-`, 'If-Range': `"${sha256}"` } : {}
     let res
     try {
-      res = await net.fetch(url, { cache: 'no-store', headers })
+      res = await net.fetch(url, { cache: 'no-store', headers, ...windowsFetch(10 * 60_000) })
     } catch {
       continue
     }
@@ -118,10 +133,25 @@ async function download(url, zip, sha256) {
     } else {
       throw new Error(`download ${res.status}`)
     }
+    if (expectedSize && total !== expectedSize) {
+      await res.body?.cancel()
+      throw new Error('size')
+    }
     if (!res.body) continue
+    // Limit the actual bytes, including a resumed response that claims a valid
+    // Content-Range but sends more than the remaining installer.
+    let remaining = (expectedSize ?? Infinity) - have
+    const limit = new Transform({
+      transform(chunk, _encoding, next) {
+        remaining -= chunk.length
+        if (remaining < 0) next(new Error('oversized download'))
+        else next(null, chunk)
+      },
+    })
     try {
-      await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(zip, { flags: have ? 'a' : 'w' }))
-    } catch {
+      await pipeline(Readable.fromWeb(res.body), ...(expectedSize ? [limit] : []), fs.createWriteStream(zip, { flags: have ? 'a' : 'w' }))
+    } catch (err) {
+      if (remaining < 0) throw err
       // Cut short: what reached the disk is kept, and the next attempt asks for the rest.
     }
     have = fs.existsSync(zip) ? fs.statSync(zip).size : 0
@@ -148,14 +178,44 @@ function check() {
   return running
 }
 
+async function windowsManifest(res) {
+  const chunks = []
+  let bytes = 0
+  for await (const chunk of Readable.fromWeb(res.body)) {
+    bytes += chunk.length
+    if (bytes > 64 * 1024) throw new Error('manifest size')
+    chunks.push(chunk)
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
 async function fetchUpdate() {
   const dir = stagingDir()
   try {
     // Only the official app replaces itself: a build for another server never installs ours.
-    if (!app.isPackaged || !OFFICIAL_BUILD || !replaceable(currentBundle())) return { status: 'none' }
-    const res = await net.fetch(`${ORIGIN}/api/mobile/app-release`, { cache: 'no-store' })
+    if (!app.isPackaged || !OFFICIAL_BUILD) return { status: 'none' }
+    if (WINDOWS ? !installedWindowsCopy() : !replaceable(currentBundle())) return { status: 'none' }
+    const res = await net.fetch(`${ORIGIN}/api/mobile/app-release`, { cache: 'no-store', ...windowsFetch(30_000) })
     if (!res.ok) return { status: 'error' }
-    const body = await res.json()
+    const body = WINDOWS ? await windowsManifest(res) : await res.json()
+    if (WINDOWS) {
+      const release = body.tellsquadWindows
+      if (!release) return { status: 'none' }
+      const { version, url, sha256, size } = release
+      if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version) || url !== WINDOWS_DOWNLOAD ||
+          typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256) || !Number.isSafeInteger(size) || size <= 0 || size > 512 * 1024 * 1024) {
+        return { status: 'error' }
+      }
+      if (!isNewer(version, app.getVersion())) return { status: 'none' }
+      removeStaging(dir)
+      fs.mkdirSync(dir, { recursive: true })
+      const setup = path.join(dir, 'Tellsquad-Setup.exe')
+      await download(ORIGIN + WINDOWS_DOWNLOAD, setup, sha256, size)
+      if ((await fileSha256(setup)) !== sha256) throw new Error('checksum')
+      ready = { version, app: setup, sha256 }
+      for (const fn of listeners) fn(version)
+      return { status: 'ready', version }
+    }
     // Tellsquad's own builds; an old Bot Inbox copy also takes the Bot Inbox ones until Tellsquad is out.
     const target = body.tellsquadMac ? TELLSQUAD : OWN.bundleId === TELLSQUAD.bundleId ? null : OWN
     const mac = target === TELLSQUAD ? body.tellsquadMac : target ? body.mac : null
@@ -240,8 +300,40 @@ function installOnExit(relaunch) {
   return true
 }
 
+// NSIS --updated preserves the per-user installation. /S stays silent on quit,
+// --force-run opens the new version only for an explicit Restart. Verify again
+// because the staged file may have sat on disk for days before the app quits.
+async function installWindows(relaunch) {
+  if (!ready || installing) return false
+  installing = true
+  try {
+    if (!installedWindowsCopy()) throw new Error('install location')
+    if ((await fileSha256(ready.app)) !== ready.sha256) throw new Error('checksum')
+    const args = ['/S', '--updated']
+    if (relaunch) args.push('--force-run')
+    await new Promise((resolve, reject) => {
+      const child = spawn(ready.app, args, { detached: true, stdio: 'ignore' })
+      child.once('error', reject)
+      child.once('spawn', () => {
+        child.unref()
+        resolve()
+      })
+    })
+    ready = null
+    return true
+  } catch {
+    ready = null
+    installing = false
+    return false
+  }
+}
+
 /** "Restart" in the app: install now and open again. */
 function restartToUpdate() {
+  if (WINDOWS) return installWindows(true).then((ok) => {
+    if (ok || windowsQuitRequested) app.quit()
+    return ok
+  })
   if (!installOnExit(true)) return false
   app.quit()
   return true
@@ -257,8 +349,14 @@ function start(onReady) {
   setTimeout(() => void check(), FIRST_CHECK_MS)
   setInterval(() => void check(), CHECK_EVERY_MS).unref()
   // Not restarted when asked: the update goes in when the app is quit.
-  app.on('will-quit', () => {
-    if (ready && !installing) installOnExit(false)
+  app.on('will-quit', (event) => {
+    if (!ready) return
+    if (WINDOWS) {
+      // A second quit must also wait for the pending checksum and process launch.
+      event.preventDefault()
+      windowsQuitRequested = true
+      if (!installing) void installWindows(false).then(() => app.quit())
+    } else if (!installing) installOnExit(false)
   })
 }
 

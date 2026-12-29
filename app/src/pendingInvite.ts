@@ -68,7 +68,7 @@ export function takeInvite(): string | null {
   }
 }
 
-/** A Bot Inbox ID: 4 to 20 of a-z 0-9 _ . (src/lib/botInbox/friends.ts HANDLE_RE). */
+/** A Bot Inbox ID: 4 to 20 of a-z 0-9 _ .. */
 export const FRIEND_ID = /^[a-z0-9][a-z0-9_.]{3,19}$/
 
 /** A friend link (tellsquad://friend?id=..) opened while signed out, kept the same way as an invite. */

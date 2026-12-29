@@ -1,5 +1,5 @@
 import { useGroupMenu } from '../../src/useListMenus'
-import { PinMark, pinsFirst } from '../../src/listActions'
+import { PinMark, inPinOrder } from '../../src/listActions'
 import { rightClick } from '../../src/rightClick'
 import { setTabBadge } from '../../src/tabBadges'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -57,7 +57,7 @@ export default function Groups() {
   const filter = picked === 'all' || picked === 'unread' || picked === 'replying' || bots.some((b) => b.key === picked) ? picked : 'all'
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return pinsFirst(groups.filter((g) => {
+    return inPinOrder(groups.filter((g) => {
       if (filter === 'unread' && !unread.has(g.id)) return false
       if (filter === 'replying' && !g.running) return false
       if (filter !== 'all' && filter !== 'unread' && filter !== 'replying' && !g.members.some((m) => m.key === filter)) return false
@@ -69,7 +69,7 @@ export default function Groups() {
       )
         return false
       return true
-    }), g => pins.includes(g.id))
+    }), pins, g => g.id)
   }, [groups, query, filter, unread, pins])
 
   return (

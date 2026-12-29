@@ -24,8 +24,26 @@ export function fileLabel(name: string) {
 // Parse the bounded excerpt before truncating cells. A physical newline can be
 // part of a quoted field, so only an unquoted newline completes a record.
 export function tablePreviewRows(name: string, text: string): string[][] {
+  return parseRows(name, text, false) ?? []
+}
+
+export const MAX_SAVED_CSV_BYTES = 1024 * 1024
+export type CsvPreview = { rows: string[][]; rowCount: number; columns: number }
+
+export function savedCsvPreview(text: string, full: boolean): CsvPreview | null {
+  if (!text.trim() || /[\u0000\ufffd]/.test(text)) return null
+  const rows = parseRows('file.csv', text, true)
+  if (!rows?.length) return null
+  const columns = rows.reduce((width, row) => Math.max(width, row.length), 0)
+  const excerpt = (cell: string) => cell.length <= 100 ? cell : Array.from(cell).slice(0, 100).join('')
+  return { rows: full ? rows : rows.slice(0, 5).map(row => row.slice(0, 3).map(excerpt)), rowCount: rows.length - 1, columns }
+}
+
+function parseRows(name: string, text: string, complete: boolean): string[][] | null {
+  const maxField = complete ? 4096 : 40
   const separator = /\.tsv$/i.test(name) ? '\t' : ','
   const rows: string[][] = []
+  let cells = 0
   let row: string[] = []
   let field = ''
   let quoted = false
@@ -33,24 +51,35 @@ export function tablePreviewRows(name: string, text: string): string[][] {
   for (let i = start; i <= text.length; i++) {
     const ch = text[i]
     if (i === text.length || (!quoted && (ch === separator || ch === '\r' || ch === '\n'))) {
-      if (row.length < 3) row.push(field)
+      if (complete && (quoted || row.length >= 32)) return null
+      if (complete || row.length < 3) row.push(field)
       field = ''
-      const blank = row.length === 1 && i === start
+      const blank = row.length === 1 && i === start && (!complete || i === text.length)
+      if (ch === '\r' && text[i + 1] === '\n') i++
       start = i + 1
       if (ch === separator) continue
-      if (!blank) rows.push(row)
-      if (rows.length === 5) break
+      if (!blank) {
+        rows.push(row)
+        cells += row.length
+        if (complete && (rows.length > 10_001 || cells > 100_000)) return null
+      }
+      if (!complete && rows.length === 5) break
       row = []
     } else if (ch === '"' && (i === start || quoted)) {
       if (quoted && text[i + 1] === '"') {
-        if (field.length < 40) field += '"'
+        if (complete && field.length >= maxField) return null
+        if (field.length < maxField) field += '"'
         i++
       } else {
+        if (complete && quoted && i + 1 < text.length && ![separator, '\r', '\n'].includes(text[i + 1])) return null
         quoted = !quoted
       }
-    } else if (field.length < 40) {
-      field += ch === '\r' || ch === '\n' ? ' ' : ch
+    } else if (field.length < maxField) {
+      if (complete && ch === '"') return null
+      field += ch === '\r' || ch === '\n' ? (complete ? '\n' : ' ') : ch
       if (ch === '\r' && text[i + 1] === '\n') i++
+    } else if (complete) {
+      return null
     }
   }
   return rows

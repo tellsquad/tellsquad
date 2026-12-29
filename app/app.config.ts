@@ -30,7 +30,7 @@ const config: ExpoConfig = {
   // once its native module is present (src/SealedPage.tsx); older installs keep downloading .html.
   // 0.7.0: the Tellsquad app (new package id and scheme). The old Bot Inbox builds (runtime 0.6.0)
   // still take updates: publish the same commit once more with OTA_RUNTIME_VERSION=0.6.0
-  // (skill bot-inbox-release). src/appIdentity.ts makes the JS behave as the app it runs in.
+  // (release tooling). src/appIdentity.ts makes the JS behave as the app it runs in.
   runtimeVersion: process.env.OTA_RUNTIME_VERSION || '0.7.0',
   // EAS Update (expo-updates). ON_LOAD + 0 ms: launch never waits on the network; an
   // update found at launch is applied on the next launch, or sooner via the in-app
@@ -48,7 +48,16 @@ const config: ExpoConfig = {
   icon: './assets/icon.png',
   ios: {
     bundleIdentifier: BUNDLE_ID,
-    supportsTablet: false,
+    supportsTablet: true,
+    // Keep phones portrait. iPad multitasking requires all four orientations.
+    infoPlist: {
+      'UISupportedInterfaceOrientations~ipad': [
+        'UIInterfaceOrientationPortrait',
+        'UIInterfaceOrientationPortraitUpsideDown',
+        'UIInterfaceOrientationLandscapeLeft',
+        'UIInterfaceOrientationLandscapeRight',
+      ],
+    },
     // Only HTTPS and Apple's own crypto: no export-compliance questions on each TestFlight upload.
     config: { usesNonExemptEncryption: false },
   },

@@ -1,4 +1,4 @@
-import { inlineText, parseInline, parseMarkdown, previewText, plainText, joinLines } from '../src/markdownParse'
+import { inlineText, parseInline, parseMarkdown, previewText, plainText, joinLines, readingBlocks } from '../src/markdownParse'
 
 describe('parseInline', () => {
   it('keeps plain text as one node', () => {
@@ -51,6 +51,36 @@ describe('parseInline', () => {
 
   it('leaves an unclosed marker as text', () => {
     expect(inlineText(parseInline('**open and `tick'))).toBe('**open and `tick')
+  })
+})
+
+describe('readingBlocks', () => {
+  it('groups older numbered headings with explanations, keeping links, citations and source blocks intact', () => {
+    const detail = '带上[电子票](https://example.org) [1]'
+    const src = '出发前的准备：\n\n① 车票\n\n' + detail + '\n\n② 证件\n\n带上护照。\n\n到站之后：\n\n换乘。'
+    const parsed = parseMarkdown(src)
+    expect(readingBlocks(parsed)).toEqual([
+      { t: 'h', level: 3, c: parseInline('出发前的准备：') },
+      { t: 'ol', start: 1, circled: true, items: [
+        [{ t: 'b', c: parseInline('车票') }, { t: 'text', s: '\n' }, ...parseInline(detail)],
+        [{ t: 'b', c: parseInline('证件') }, { t: 'text', s: '\n' }, ...parseInline('带上护照。')],
+      ] },
+      { t: 'h', level: 3, c: parseInline('到站之后：') },
+      { t: 'p', c: parseInline('换乘。') },
+    ])
+    expect(parsed).toEqual(parseMarkdown(src))
+    expect(plainText(src)).toContain('① 车票')
+  })
+
+  it('recognizes a list with single newlines without attaching a closing paragraph', () => {
+    const blocks = readingBlocks(parseMarkdown('物品清单：\n① 水\n② 地图\n\n记得查看天气。'))
+    expect(blocks.map(b => b.t)).toEqual(['h', 'ol', 'p'])
+    expect(blocks[1]).toMatchObject({ circled: true, items: [[{ t: 'b' }], [{ t: 'b' }]] })
+  })
+
+  it.each(['参见①。\n① 说明\n另起一行', '① 甲\n\n③ 丙', '~~~\n① 甲\n② 乙\n~~~', '> ① 甲\n> ② 乙', '① [链接](https://example.org)\n② 乙', '## Heading\n\n1. one\n2. two'])('keeps other structures intact: %s', src => {
+    const parsed = parseMarkdown(src)
+    expect(readingBlocks(parsed)).toEqual(parsed)
   })
 })
 
@@ -214,5 +244,14 @@ describe('timestamped event lists', () => {
   it('leaves isolated times, invalid times and fenced logs alone', () => {
     expect(parseMarkdown('12:30 Meet here\n25:70 Impossible')[0].t).toBe('p')
     expect(parseMarkdown('```text\n12:30 One\n12:31 Two\n```')[0].t).toBe('code')
+  })
+})
+
+describe('previewText: mini-apps', () => {
+  it('names a mini-app instead of showing its JSON', () => {
+    expect(previewText('Built it.\n\n```tellsquad-miniapp\n{"id":"baby","title":"Baby","blocks":[]}\n```')).toBe('Built it. 🧩 Baby')
+  })
+  it('still names one cut off before its fence closes', () => {
+    expect(previewText('```tellsquad-miniapp\n{"id":"x","title":"Gym log","blocks":[{"type":')).toBe('🧩 Gym log')
   })
 })

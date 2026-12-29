@@ -33,11 +33,11 @@ describe('Saved chat', () => {
     expect(isSavedPicture(note('a.png'))).toBe(false)
   })
   it('filters by tab and by every word typed, including where it was saved from', () => {
-    const items = [file('Invoice.pdf'), file('scan.jpg', { source: 'OpenClaw 40816' }), note('packing list notes'), note('docs https://x.dev')]
+    const items = [file('Invoice.pdf'), file('scan.jpg', { source: 'OpenClaw 20104' }), note('packing list notes'), note('docs https://x.dev')]
     expect(filterSaved(items, 'all', '').length).toBe(4)
     expect(filterSaved(items, 'files', '').map((i) => i.id)).toEqual(['Invoice.pdf'])
     expect(filterSaved(items, 'all', 'PACKING').map((i) => i.id)).toEqual(['packing list notes'])
-    expect(filterSaved(items, 'all', '40816').map((i) => i.id)).toEqual(['scan.jpg'])
+    expect(filterSaved(items, 'all', '20104').map((i) => i.id)).toEqual(['scan.jpg'])
     expect(filterSaved(items, 'links', 'docs').map((i) => i.id)).toEqual(['docs https://x.dev'])
   })
   it('places Saved chats among the bots by their newest item, after pinned bots', () => {

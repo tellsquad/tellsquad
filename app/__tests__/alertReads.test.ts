@@ -1,4 +1,4 @@
-import { CONFIRMED_GRACE_MS, noteAlertsRead, onAlertsReadConfirmed, resetAlertReads, withAlertReads } from '../src/alertReads'
+import { CONFIRMED_GRACE_MS, OPENING_TIMEOUT_MS, claimChatOpening, noteAlertsRead, noteChatOpening, onAlertsReadConfirmed, resetAlertReads, withAlertReads } from '../src/alertReads'
 
 const at = (s: number) => new Date(Date.UTC(2026, 11, 9, 14, 0, s)).toISOString()
 const bot = (key: string, unread: number, last: string | null) => ({ key, unread, lastMessage: last ? { at: last } : null })
@@ -160,5 +160,125 @@ describe('alert reads made here', () => {
     noteAlertsRead('inbox_bot:a', at(10))
     resetAlertReads()
     expect(withAlertReads([bot('inbox_bot:a', 1, at(10))])[0].unread).toBe(1)
+  })
+
+  describe('a chat tapped open from a row with a count', () => {
+    const shown = (last = at(10)) => withAlertReads([bot('inbox_bot:a', 2, last)])[0].unread
+    const ms = (s: number) => Date.parse(at(s))
+
+    it('drops the count at the tap, before the chat has loaded', () => {
+      noteChatOpening('inbox_bot:a', at(10))
+      expect(shown()).toBe(0)
+      // A line newer than the row's is still the server's to count.
+      expect(shown(at(11))).toBe(2)
+    })
+
+    it('hands back to the server once the chat has read what it showed', () => {
+      const heard = jest.fn()
+      const off = onAlertsReadConfirmed(heard)
+      noteChatOpening('inbox_bot:a', at(10))
+      claimChatOpening('inbox_bot:a', ms(10))!(true)
+      expect(heard).toHaveBeenCalledTimes(1)
+      expect(shown()).toBe(0)
+      jest.advanceTimersByTime(CONFIRMED_GRACE_MS)
+      expect(shown()).toBe(2)
+      off()
+    })
+
+    it('gives the count back at once when the tap never opened the chat', () => {
+      const giveBack = noteChatOpening('inbox_bot:a', at(10))
+      expect(shown()).toBe(0)
+      giveBack()
+      expect(shown()).toBe(2)
+      // Nothing is left for a late load to take over.
+      expect(claimChatOpening('inbox_bot:a', ms(10))).toBeNull()
+    })
+
+    it('giving back one tap leaves a later tap on the same chat standing', () => {
+      const first = noteChatOpening('inbox_bot:a', at(10))
+      noteChatOpening('inbox_bot:a', at(10))
+      first()
+      expect(shown()).toBe(0)
+      expect(claimChatOpening('inbox_bot:a', ms(10))).not.toBeNull()
+    })
+
+    it('giving back after a chat load took the tap over changes nothing', () => {
+      const giveBack = noteChatOpening('inbox_bot:a', at(10))
+      const settle = claimChatOpening('inbox_bot:a', ms(10))!
+      giveBack()
+      expect(shown()).toBe(0)
+      settle(true)
+      expect(shown()).toBe(0)
+    })
+
+    it('gives the count back when the chat could not read it', () => {
+      noteChatOpening('inbox_bot:a', at(10))
+      claimChatOpening('inbox_bot:a', ms(10))!(false)
+      expect(shown()).toBe(2)
+    })
+
+    it('is not taken over by a load that does not reach the row\'s line yet', () => {
+      noteChatOpening('inbox_bot:a', at(10))
+      expect(claimChatOpening('inbox_bot:a', ms(9))).toBeNull()
+      expect(shown()).toBe(0)
+      expect(claimChatOpening('inbox_bot:a', ms(10))).not.toBeNull()
+      // Taken once only.
+      expect(claimChatOpening('inbox_bot:a', ms(10))).toBeNull()
+    })
+
+    it('gives the count back if no load ever shows its line', () => {
+      noteChatOpening('inbox_bot:a', at(10))
+      jest.advanceTimersByTime(OPENING_TIMEOUT_MS - 1)
+      expect(shown()).toBe(0)
+      jest.advanceTimersByTime(1)
+      expect(shown()).toBe(2)
+    })
+
+    it('once taken over, waits for the chat however long its read takes', () => {
+      noteChatOpening('inbox_bot:a', at(10))
+      const settle = claimChatOpening('inbox_bot:a', ms(10))!
+      jest.advanceTimersByTime(OPENING_TIMEOUT_MS * 3)
+      expect(shown()).toBe(0)
+      settle(false)
+      expect(shown()).toBe(2)
+    })
+
+    it('keeps the chat\'s own read standing when the tap times out', () => {
+      noteChatOpening('inbox_bot:a', at(10))
+      noteAlertsRead('inbox_bot:a', at(10))
+      jest.advanceTimersByTime(OPENING_TIMEOUT_MS)
+      expect(shown()).toBe(0)
+    })
+
+    it('a newer read confirmed first does not end an older one still on its way', () => {
+      noteChatOpening('inbox_bot:a', at(12))
+      const settle = claimChatOpening('inbox_bot:a', ms(12))!
+      noteAlertsRead('inbox_bot:a', at(12)).confirmed()
+      jest.advanceTimersByTime(CONFIRMED_GRACE_MS)
+      expect(shown(at(12))).toBe(0)
+      settle(false)
+      expect(shown(at(12))).toBe(2)
+    })
+
+    it('a second tap waits for its own load', () => {
+      noteChatOpening('inbox_bot:a', at(10))
+      const first = claimChatOpening('inbox_bot:a', ms(10))!
+      noteChatOpening('inbox_bot:a', at(12))
+      first(true)
+      expect(shown(at(12))).toBe(0)
+      jest.advanceTimersByTime(OPENING_TIMEOUT_MS)
+      expect(shown(at(12))).toBe(2)
+    })
+
+    it('ignores a row with no time, and sign-out forgets it', () => {
+      noteChatOpening('inbox_bot:a', null)
+      expect(shown()).toBe(2)
+      noteChatOpening('inbox_bot:a', at(10))
+      resetAlertReads()
+      expect(shown()).toBe(2)
+      expect(claimChatOpening('inbox_bot:a', ms(10))).toBeNull()
+      jest.advanceTimersByTime(OPENING_TIMEOUT_MS)
+      expect(shown()).toBe(2)
+    })
   })
 })

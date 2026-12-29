@@ -2,6 +2,7 @@
 // and dependency-free so it can ship as an over-the-air update. Covers what chat bots actually
 // send: paragraphs, headings, lists, quotes, fenced code, tables, rules, and inline bold /
 // italic / strike / code / links / bare URLs. Anything it does not understand stays plain text.
+import { MINI_APP_FENCE } from '../shared/miniApp'
 
 export type Inline =
   | { t: 'text'; s: string }
@@ -15,7 +16,7 @@ export type Block =
   | { t: 'p'; c: Inline[] }
   | { t: 'h'; level: number; c: Inline[] }
   | { t: 'ul'; items: Inline[][] }
-  | { t: 'ol'; start: number; items: Inline[][] }
+  | { t: 'ol'; start: number; items: Inline[][]; circled?: boolean }
   | { t: 'quote'; c: Inline[] }
   | { t: 'code'; lang: string; s: string }
   | { t: 'hr' }
@@ -215,6 +216,70 @@ export function parseMarkdown(src: string): Block[] {
   return blocks
 }
 
+// A display-only pass for older plain-text replies. Keep parseMarkdown (also used
+// by previews, selection and copy) independent of these layout conventions.
+const SECTION = /^[^。.！？!?\n:：]{2,32}[:：]$/
+const CIRCLED = /^([①-⑳])[ \t]*(\S[^\n]{0,39})$/
+
+export function readingBlocks(blocks: Block[]): Block[] {
+  const paragraphs: Block[] = []
+  for (const block of blocks) {
+    // Split only plain text. Never reinterpret a code fence, link, quote or table.
+    const node = block.t === 'p' && block.c.length === 1 ? block.c[0] : null
+    if (node?.t !== 'text' || !/(?:^|\n)①[^\n]*\n(?:[^\n]*\n)?②/.test(node.s)) {
+      paragraphs.push(block)
+      continue
+    }
+    for (const part of node.s.split(/\n(?=[①-⑳])/)) {
+      const line = part.indexOf('\n')
+      if (line > 0 && CIRCLED.test(part.slice(0, line))) {
+        paragraphs.push({ t: 'p', c: [{ t: 'text', s: part.slice(0, line) }] })
+        paragraphs.push({ t: 'p', c: [{ t: 'text', s: part.slice(line + 1) }] })
+      } else {
+        paragraphs.push({ t: 'p', c: [{ t: 'text', s: part }] })
+      }
+    }
+  }
+
+  const plain = (b: Block | undefined) =>
+    b?.t === 'p' && b.c.length === 1 && b.c[0].t === 'text' ? b.c[0].s.trim() : ''
+  const out: Block[] = []
+  for (let i = 0; i < paragraphs.length; i++) {
+    const block = paragraphs[i]
+    const label = plain(block)
+    if (block.t === 'p' && SECTION.test(label) && i + 1 < paragraphs.length) {
+      out.push({ t: 'h', level: 3, c: block.c })
+      continue
+    }
+    // Require a series starting at ①. A lone symbol or reference is ordinary text.
+    if (label.startsWith('①')) {
+      const paired = CIRCLED.exec(plain(paragraphs[i + 2]))?.[1] === '②'
+      const items: Inline[][] = []
+      let next = i
+      while (next < paragraphs.length) {
+        const match = CIRCLED.exec(plain(paragraphs[next]))
+        if (!match || match[1].charCodeAt(0) !== 0x2460 + items.length) break
+        const item: Inline[] = [{ t: 'b', c: [{ t: 'text', s: match[2] }] }]
+        next++
+        const detail = paragraphs[next]
+        const text = plain(detail)
+        if (paired && detail?.t === 'p' && !/^[①-⑳]/.test(inlineText(detail.c).trimStart()) && !SECTION.test(text)) {
+          item.push({ t: 'text', s: '\n' }, ...detail.c)
+          next++
+        }
+        items.push(item)
+      }
+      if (items.length >= 2) {
+        out.push({ t: 'ol', start: 1, circled: true, items })
+        i = next - 1
+        continue
+      }
+    }
+    out.push(block)
+  }
+  return out
+}
+
 const WORD = /[A-Za-z0-9]/
 // Sticky regexes run at an index, so the parser never slices the rest of the string per character.
 // The destination allows one level of balanced parentheses: Wikipedia-style URLs keep their ')'.
@@ -369,6 +434,8 @@ export function previewText(src: string): string {
       case 'ol':
         return b.items.map(inlineText).join(', ')
       case 'code':
+        // A bot's mini-app: its name, never its JSON (which a cut-off preview may not even close).
+        if (b.lang === MINI_APP_FENCE) return `🧩 ${/"title"\s*:\s*"([^"\\]{1,40})"/.exec(b.s)?.[1] ?? ''}`.trim()
         return b.s
       case 'timeline':
         return b.rows.map((r) => `${r.time} ${inlineText(r.c)}`).join(' ')

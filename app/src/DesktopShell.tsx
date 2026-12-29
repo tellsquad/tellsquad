@@ -1,13 +1,14 @@
-import { PinMark, pinsFirst } from './listActions'
+import { PinMark, inPinOrder } from './listActions'
 import { useChatMenu, useGroupMenu } from './useListMenus'
 import { isRemoved, useRemovedChats, withInstanceMutes } from './listPreferences'
 import { rightClick } from './rightClick'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native'
 import { router } from 'expo-router'
+import { SafeAreaView } from 'react-native-safe-area-context'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useApi } from './auth'
-import { botRowStatus, groupRowStatus, isMuted, pinnedFirst } from './chatList'
+import { botRowStatus, groupRowStatus, isMuted } from './chatList'
 import { useChatSeen } from './chatSeen'
 import { onAlertsReadConfirmed, useAlertReads, withAlertReads } from './alertReads'
 import { shortTime } from './format'
@@ -22,6 +23,7 @@ import { SavedAvatar } from './SavedAvatar'
 import { chatRowKey, isUnreadFriend, withSavedChats } from './savedChat'
 import { badgeText, isUnreadChat, useTabBadge } from './tabBadges'
 import { usePalette } from './theme'
+import { MiniAppList } from './miniApp/MiniAppList'
 import { BotAvatar, Badge, GroupAvatar, StatusMark } from './ui'
 
 export const DESKTOP_RAIL_WIDTH = 900
@@ -88,6 +90,11 @@ export function DesktopNavRail({ active }: { active: NavSection }) {
           )
         })}
       </View>
+      {/* Mini-apps: small live apps your bots built (src/miniApp). */}
+      <ScrollView style={styles.miniApps} contentContainerStyle={{ paddingBottom: 8 }}>
+        <Text style={[styles.railSection, { color: p.secondary }]}>{t('mini.title').toUpperCase()}</Text>
+        <MiniAppList compact />
+      </ScrollView>
       <View style={[styles.railFooter, { borderTopColor: p.border }]}>
         <Pressable
           accessibilityRole="button"
@@ -108,8 +115,8 @@ export function DesktopNavRail({ active }: { active: NavSection }) {
   )
 }
 
-/** Compact persistent conversation list shown next to an open chat on wide desktop windows. */
-function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups'; activeId: string }) {
+/** Compact persistent conversation list shown next to an open chat on wide windows. */
+function DesktopConversationList({ kind, activeId, paneWidth }: { paneWidth: number; kind: 'chats' | 'groups'; activeId: string }) {
   const api = useApi()
   const p = usePalette()
   const now = useNow()
@@ -125,15 +132,15 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
   const groupsLoad = useLoad(() => api.groups(), { cacheKey: 'groups', pollMs: 12_000 })
   const chatSeen = useChatSeen()
   const groupSeen = useGroupSeen()
-  // Wider on a wide window, so names and previews are not cut off with room to spare.
-  const paneWidth = Math.round(Math.min(360, Math.max(272, useWindowDimensions().width * 0.24)))
+  // Switching the detail pane should not add every visited chat to the iPad back stack.
+  const tablet = Platform.OS === 'ios' && Platform.isPad
+  const mode = tablet ? 'replace' : 'push'
   // The list on screen is old: the last refreshes failed.
   const shown = kind === 'chats' ? botsLoad : groupsLoad
   const stale = shown.data !== null && (shown.stale || shown.error !== null)
 
   const removed = useRemovedChats()
-  const pins = useMemo(() => botsLoad.data?.pins ?? [], [botsLoad.data])
-  const bots = useMemo(() => pinnedFirst(withAlertReads(withInstanceMutes(botsLoad.data?.bots ?? []), alertReads), pins).filter(b => !isRemoved(removed, b.key, b.lastMessage?.at)), [botsLoad.data, pins, alertReads, removed])
+  const bots = useMemo(() => withAlertReads(withInstanceMutes(botsLoad.data?.bots ?? []), alertReads).filter(b => !isRemoved(removed, b.key, b.lastMessage?.at)), [botsLoad.data, alertReads, removed])
   const savedBots = useMemo(() => savedLoad.data?.fileBots ?? [], [savedLoad.data])
   const friends = useMemo(() => (friendsLoad.data?.friends ?? []).filter((f) => !f.former && !isRemoved(removed, 'friend:' + f.userId, f.lastMessage?.at)), [friendsLoad.data, removed])
   const groups = useMemo(() => groupsLoad.data?.groups ?? [], [groupsLoad.data])
@@ -145,27 +152,26 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
   const groupMenu = useGroupMenu(groupsLoad, unreadGrp, id => {
     if (activeId === id) router.dismissTo('/groups')
   })
-  const localPins = chatMenu.local.pins
+  const pins = chatMenu.pins
   const groupPins = groupMenu.pins
   const query = q.trim().toLowerCase()
   const chatRows = useMemo(() => {
     const matchingBots = bots.filter((b) => !query || b.name.toLowerCase().includes(query) || (b.lastMessage?.text ?? '').toLowerCase().includes(query))
     const matchingSaved = savedBots.filter((fb) => !query || fb.name.toLowerCase().includes(query) || (fb.last?.text ?? '').toLowerCase().includes(query))
     const matchingFriends = friends.filter((f) => !query || (f.nickname ?? f.name).toLowerCase().includes(query) || f.handle.includes(query) || (f.lastMessage?.text ?? '').toLowerCase().includes(query))
-    return pinsFirst(withSavedChats(matchingBots, pins, matchingSaved, matchingFriends),
-      row => (row.kind === 'bot' ? pins : localPins).includes(chatRowKey(row)))
-  }, [bots, pins, savedBots, friends, query, localPins])
+    return inPinOrder(withSavedChats(matchingBots, pins, matchingSaved, matchingFriends), pins, chatRowKey)
+  }, [bots, pins, savedBots, friends, query])
   const totalChats = useMemo(
     () => withSavedChats(bots, pins, savedBots, friends).length,
     [bots, pins, savedBots, friends],
   )
   const filteredGroups = useMemo(
-    () => pinsFirst(groups.filter((g) => !query || g.name.toLowerCase().includes(query) || (g.lastMessage?.text ?? '').toLowerCase().includes(query)), g => groupPins.includes(g.id)),
+    () => inPinOrder(groups.filter((g) => !query || g.name.toLowerCase().includes(query) || (g.lastMessage?.text ?? '').toLowerCase().includes(query)), groupPins, g => g.id),
     [groups, query, groupPins],
   )
 
   return (
-    <View style={[styles.listPane, { width: paneWidth, minWidth: paneWidth, backgroundColor: p.bg, borderRightColor: p.border }]}>
+    <View style={[styles.listPane, { width: paneWidth, backgroundColor: p.bg, borderRightColor: p.border }]}>
       <View style={[styles.listHead, { borderBottomColor: p.border }]}>
         <Text style={[styles.listTitle, { color: p.text }]}>{kind === 'chats' ? t('tabs.chats') : t('tabs.groups')}</Text>
         <View style={[styles.miniSearch, { backgroundColor: p.input }]}>
@@ -180,11 +186,11 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
         </View>
       </View>
       {stale ? <Text style={{ color: p.secondary, fontSize: 11.5, lineHeight: 15, paddingHorizontal: 12, paddingBottom: 6 }} accessibilityLiveRegion="polite">{t('common.stale')}</Text> : null}
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingVertical: 6, paddingHorizontal: 8 }}>
+      <ScrollView keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets={tablet} style={{ flex: 1 }} contentContainerStyle={{ paddingVertical: 6, paddingHorizontal: 8 }}>
         {kind === 'chats' ? (
           chatRows.map((row) => {
             const onOptions = () => chatMenu.setMenuFor(row)
-            const pinned = (row.kind === 'bot' ? pins : localPins).includes(chatRowKey(row))
+            const pinned = pins.includes(chatRowKey(row))
             if (row.kind === 'bot') {
               const bot = row.bot
               const selected = bot.key === activeId
@@ -201,7 +207,8 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
                 <Pressable
                   key={chatRowKey(row)}
                   onLongPress={onOptions} {...rightClick(onOptions)}
-                  onPress={() => openBot(bot)}
+                  accessibilityState={{ selected }}
+                  onPress={tablet && selected ? undefined : () => openBot(bot, mode)}
                   accessibilityRole="button"
                   style={({ pressed }) => [
                     styles.miniRow,
@@ -235,7 +242,8 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
                 <Pressable
                   key={chatRowKey(row)}
                   onLongPress={onOptions} {...rightClick(onOptions)}
-                  onPress={() => router.push({ pathname: '/files/[id]', params: { id: fb.id, name: fb.name } })}
+                  accessibilityState={{ selected }}
+                  onPress={tablet && selected ? undefined : () => router[mode]({ pathname: '/files/[id]', params: { id: fb.id, name: fb.name } })}
                   accessibilityRole="button"
                   style={({ pressed }) => [
                     styles.miniRow,
@@ -267,7 +275,8 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
               <Pressable
                 key={chatRowKey(row)}
                 onLongPress={onOptions} {...rightClick(onOptions)}
-                onPress={() => f.groupId && router.push({ pathname: '/group/[id]', params: { id: f.groupId, fId: f.userId, fName: f.name, fHandle: f.handle } })}
+                accessibilityState={{ selected }}
+                onPress={tablet && selected ? undefined : () => f.groupId && router[mode]({ pathname: '/group/[id]', params: { id: f.groupId, fId: f.userId, fName: f.name, fHandle: f.handle } })}
                 accessibilityRole="button"
                 style={({ pressed }) => [
                   styles.miniRow,
@@ -306,7 +315,8 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
               <Pressable
                 key={g.id}
                 onLongPress={onOptions} {...rightClick(onOptions)}
-                onPress={() => router.replace({ pathname: '/group/[id]', params: { id: g.id } })}
+                accessibilityState={{ selected }}
+                onPress={tablet && selected ? undefined : () => router.replace({ pathname: '/group/[id]', params: { id: g.id } })}
                 accessibilityRole="button"
                 style={({ pressed }) => [
                   styles.miniRow,
@@ -339,7 +349,12 @@ function DesktopConversationList({ kind, activeId }: { kind: 'chats' | 'groups';
   )
 }
 
-/** 3-pane desktop wrapper for direct chats and group chats (passes through cleanly on phone). */
+// Leave at least 472 points for the conversation, even on an iPad mini in portrait.
+export function iPadListWidth(width: number): number {
+  return width < 744 ? 0 : Math.round(Math.min(360, Math.max(272, width / 3)))
+}
+
+/** Keep the same detail subtree mounted when iPad multitasking hides or restores the list. */
 export function DesktopChatShell({
   kind,
   activeId,
@@ -349,13 +364,17 @@ export function DesktopChatShell({
   activeId: string
   children: React.ReactNode
 }) {
-  const split = useDesktopSplit()
+  const { width } = useWindowDimensions()
   const p = usePalette()
-  if (!split) return <>{children}</>
+  const desktop = Platform.OS === 'web' && width >= DESKTOP_SPLIT_WIDTH
+  const tablet = Platform.OS === 'ios' && Platform.isPad
+  if (!desktop && !tablet) return <>{children}</>
+  const paneWidth = tablet ? iPadListWidth(width) : Math.round(Math.min(360, Math.max(272, width * 0.24)))
+  const list = <DesktopConversationList kind={kind} activeId={activeId} paneWidth={paneWidth} />
   return (
     <View style={[styles.shellRoot, { backgroundColor: p.bg }]}>
-      <DesktopNavRail active={kind} />
-      <DesktopConversationList kind={kind} activeId={activeId} />
+      {desktop && <DesktopNavRail active={kind} />}
+      {desktop ? list : paneWidth > 0 ? <SafeAreaView edges={['top', 'bottom']}>{list}</SafeAreaView> : null}
       <View style={styles.mainPane}>{children}</View>
     </View>
   )
@@ -412,13 +431,15 @@ const styles = StyleSheet.create({
   brandRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingBottom: 14, gap: 9 },
   brandIcon: { width: 26, height: 26, borderRadius: 7 },
   brandName: { fontSize: 16, fontWeight: '700', letterSpacing: -0.3 },
-  navList: { flex: 1, gap: 3 },
+  navList: { gap: 3 },
+  miniApps: { flex: 1, marginTop: 14 },
+  railSection: { fontSize: 11, fontWeight: '600', letterSpacing: 0.4, paddingHorizontal: 10, paddingBottom: 4 },
   navItem: { flexDirection: 'row', alignItems: 'center', minHeight: 42, paddingHorizontal: 10, borderRadius: 10, gap: 10 },
   navLabel: { fontSize: 14.5, flex: 1 },
   railBadge: { minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
   railBadgeText: { fontSize: 11, fontWeight: '700' },
   railFooter: { paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth },
-  listPane: { width: 272, minWidth: 272, borderRightWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  listPane: { height: '100%', borderRightWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   listHead: { paddingHorizontal: 12, paddingTop: 14, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth, gap: 8 },
   listTitle: { fontSize: 18, fontWeight: '700', letterSpacing: -0.3 },
   miniSearch: { flexDirection: 'row', alignItems: 'center', borderRadius: 9, paddingHorizontal: 10, height: 34, gap: 6 },

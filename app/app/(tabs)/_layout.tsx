@@ -4,7 +4,8 @@ import { Platform, StyleSheet, useWindowDimensions } from 'react-native'
 import { Tabs } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useApi } from '../../src/auth'
-import { baselineChats, useChatSeen } from '../../src/chatSeen'
+import { useChatReadPoints } from '../../src/markAllRead'
+import { baselineChats } from '../../src/chatSeen'
 import { onAlertsReadConfirmed, useAlertReads, withAlertReads } from '../../src/alertReads'
 import { DESKTOP_RAIL_WIDTH, DesktopNavRail, type NavSection } from '../../src/DesktopShell'
 import { useFriends } from '../../src/friendsUi'
@@ -37,14 +38,14 @@ export default function TabsLayout() {
   const bots = useLoad(async () => ({ at: Date.now(), ...(await api.bots(true)) }), { pollMs: 20_000 })
   const groups = useLoad(async () => ({ at: Date.now(), ...(await api.groups(true)) }), { pollMs: 20_000 })
   const seen = useGroupSeen()
+  const { groupSeen, chatSeen } = useChatReadPoints()
   const removed = useRemovedChats()
-  const chatSeen = useChatSeen()
   const alertReads = useAlertReads()
   const refreshBots = useRef(bots.refresh)
   refreshBots.current = bots.refresh
   useEffect(() => onAlertsReadConfirmed((landed) => void refreshBots.current().then((ok) => ok && landed())), [])
   const friends = useFriends(30_000)
-  const friendsUnread = (friends.data?.friends ?? []).filter((f) => !isRemoved(removed, 'friend:' + f.userId, f.lastMessage?.at) && isUnreadFriend(f, seen)).length
+  const friendsUnread = (friends.data?.friends ?? []).filter((f) => !isRemoved(removed, 'friend:' + f.userId, f.lastMessage?.at) && isUnreadFriend(f, groupSeen)).length
   useEffect(() => {
     if (!bots.data) return
     baselineChats(bots.data.bots.map((bot) => ({ id: bot.key, lastMessage: bot.lastMessage })))

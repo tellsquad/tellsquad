@@ -207,12 +207,13 @@ export function SettingsButton() {
   )
 }
 
-export function LargeTitle({ title, subtitle, right }: { title: string; subtitle?: string; right?: React.ReactNode }) {
+export function LargeTitle({ title, subtitle, left, right }: { title: string; subtitle?: string; left?: React.ReactNode; right?: React.ReactNode }) {
   const p = usePalette()
+  const heading = <Text accessibilityRole="header" aria-level={1} style={[styles.largeTitle, { color: p.text }]}>{title}</Text>
   return (
     <View>
       <View style={styles.titleRow}>
-        <Text accessibilityRole="header" aria-level={1} style={[styles.largeTitle, { color: p.text }]}>{title}</Text>
+        {left ? <View style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 1 }}>{left}{heading}</View> : heading}
         {right}
       </View>
       {subtitle ? <Text style={{ paddingHorizontal: 16, paddingBottom: 10, color: p.secondary, fontSize: 14, lineHeight: 19 }}>{subtitle}</Text> : null}

@@ -33,15 +33,21 @@ export default function NewGroup() {
   const existing = editing ? groupsData?.groups.find((g) => g.id === edit) ?? null : null
   const groupKeys = useMemo(() => (existing ? existing.members.map((m) => m.key) : []), [existing])
   const candidates = useMemo(() => {
-    // Your own Hermes / OpenClaw bots (and their sub-bots), and external bots that answer in chat.
-    const all = (data?.bots ?? []).filter((b) => (b.sourceType === 'instance' && b.chattable) || b.answersInChat)
+    // Your own Hermes / OpenClaw bots and coding workspaces (and their sub-bots), and external bots that answer in chat.
+    const all = (data?.bots ?? []).filter((b) => {
+      if (b.sourceType === 'coding_workspace') {
+        // Keep existing entries editable after an invite, but don't offer new ones in shared groups.
+        return b.chattable && (!editing || existing?.people === 1 || groupKeys.includes(b.key))
+      }
+      return (b.sourceType === 'instance' && b.chattable) || b.answersInChat
+    })
     // Editing: the group's bots first, in the group's order, then the rest.
     const rank = (k: string) => {
       const i = groupKeys.indexOf(k)
       return i < 0 ? Number.MAX_SAFE_INTEGER : i
     }
     return groupKeys.length ? [...all].sort((a, b) => rank(a.key) - rank(b.key)) : all
-  }, [data, groupKeys])
+  }, [data, editing, existing?.people, groupKeys])
   const [name, setName] = useState('')
   const [picked, setPicked] = useState<string[]>([])
   // Once the group has loaded, start from its members (in order) and its name.
@@ -156,7 +162,7 @@ export default function NewGroup() {
                   {item.name}
                 </Text>
                 <Text style={{ color: p.secondary, fontSize: 12 }}>
-                  {i === 0 ? t('newGroup.answersFirst') : item.status && item.status !== 'running' ? statusWord(item.status) : item.sourceType === 'inbox_bot' ? t('newGroup.yourOwn') : item.type === 'hermes' ? 'Hermes' : 'OpenClaw'}
+                  {i === 0 ? t('newGroup.answersFirst') : item.status && item.status !== 'running' ? statusWord(item.status) : item.sourceType === 'inbox_bot' ? t('newGroup.yourOwn') : item.type === 'coding_workspace' ? t('type.coding') : item.type === 'hermes' ? 'Hermes' : 'OpenClaw'}
                 </Text>
               </View>
               {i >= 0 ? (

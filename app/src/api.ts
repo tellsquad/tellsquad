@@ -1,10 +1,11 @@
 import type { BlockedPerson, FriendsList, FriendState, PersonCard } from './types'
 import { launchReportBody, type ReportReason } from './moderation'
-import type { AlertFilter, AlertList, BotList, ChatFile, ChatTranscript, CreatedInboxBot, FileBot, FileBotFile, GroupCheck, GroupConversation, GroupListItem, GroupMessage, GroupPerson, GroupTranscript, InvitePreview, Me, PickedFile, PushRule, QuietSettings, SendChatResult, SessionItem, SourceType } from './types'
+import type { AlertFilter, AlertList, BotList, MiniAppDetail, MiniAppSummary, ChatFile, ChatTranscript, CreatedInboxBot, FileBot, FileBotFile, GroupCheck, GroupConversation, GroupListItem, GroupMessage, GroupPerson, GroupTranscript, InvitePreview, Me, PickedFile, PushRule, QuietSettings, SendChatResult, SessionItem, SourceType } from './types'
 import { Platform } from 'react-native'
 import { uploadTimeoutMs } from './pickFile'
 import { CODING_NEW_CHAT_COMMAND } from './codingNewChat'
 import { t } from './i18n'
+import { periodStart, type MiniAppAction } from '../shared/miniApp'
 import type { MessageKey } from './locales/en'
 
 /** Every failed call surfaces as this. `status` 0 means the request never got an answer. */
@@ -117,7 +118,7 @@ export const xhrFetch: typeof fetch = (input, init) =>
 
 export const MAX_SEND_TEXT = 10_000
 
-/** A message's own id for the server (src/lib/botInbox/sendOnce.ts): made once, kept through every retry. */
+/** A message's own id for the server: made once, kept through every retry. */
 export function newSendId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}${Math.random().toString(36).slice(2, 6)}`
 }
@@ -358,7 +359,8 @@ export function createApi(opts: ApiOptions) {
 
     agentAccess: (data: import('./agentSetup').AgentAction) => request<unknown>('POST', '/api/mobile/agents', data),
     bots: (forBadge = false) => readList<BotList>('/api/mobile/bots', forBadge),
-    setPins: (keys: string[]) => request<{ pins: string[] }>('PUT', '/api/mobile/pins', { keys }),
+    changePins: (change: { key: string; pinned: boolean } | { import: string[] }) =>
+      request<{ pins: string[]; deferred?: string[] }>('PATCH', '/api/mobile/pins', change),
     setLogo: async (key: string, file: PickedFile | null) => {
       const path = `/api/mobile/logos/${enc(key)}`
       if (!file) return request<{ logo: null }>('DELETE', path)
@@ -461,6 +463,8 @@ export function createApi(opts: ApiOptions) {
     /** DELETE — the file bot, its files and every share link to them. */
     deleteFileBot: (id: string) => request<{ deleted: true }>('DELETE', `/api/mobile/file-bots/${enc(id)}`),
     fileBotFiles: (id: string) => request<{ files: FileBotFile[] }>('GET', `/api/mobile/file-bots/${enc(id)}/files`),
+    fileBotCsv: (id: string, fileId: string, full: boolean) =>
+      request<import('../shared/filePreview').CsvPreview>('GET', `/api/mobile/file-bots/${enc(id)}/files/${enc(fileId)}/csv${full ? '?full=1' : ''}`),
     /** POST /api/mobile/file-bots/<id>/files — one file (100 MB max) into the file bot. */
     /** `asOf`: the sign-in of the whole batch this file is part of (by default, the one now). */
     uploadFileBotFile: async (id: string, file: PickedFile, source?: string, asOf: ApiSession = session()) => {
@@ -507,7 +511,7 @@ export function createApi(opts: ApiOptions) {
     setGroupRead,
     groups: async (forBadge = false) => {
       const token = opts.getToken()
-      const result = await readList<{ groups: GroupListItem[] }>('/api/mobile/groups', forBadge)
+      const result = await readList<{ groups: GroupListItem[]; pins?: string[] }>('/api/mobile/groups', forBadge)
       if (token && opts.getToken() === token && Array.isArray(result.groups)) opts.onGroupList?.(result.groups, setGroupRead)
       return result
     },
@@ -680,6 +684,28 @@ export function createApi(opts: ApiOptions) {
       request<{ sourceType: SourceType; sourceId: string; rule: PushRule; mutedUntil: string | null }>('PUT', '/api/mobile/push-rules', input),
     settings: () => request<QuietSettings>('GET', '/api/mobile/settings'),
     putSettings: (s: QuietSettings) => request<QuietSettings>('PUT', '/api/mobile/settings', s),
+
+    /** Mini-apps: small live apps your bots build (servers from 2026-12-28). */
+    // When this device's day and week began, so the server counts "today" in the person's own day.
+    miniApps: () => {
+      const now = new Date()
+      return request<{ miniApps: MiniAppSummary[] }>('GET', `/api/mobile/mini-apps?today=${periodStart('today', now)}&week=${periodStart('week', now)}`)
+    },
+    miniApp: (id: string) => request<{ miniApp: MiniAppDetail }>('GET', `/api/mobile/mini-apps/${enc(id)}`),
+    /** Ask a bot to build a new one; it shows as building until the bot's reply lands. */
+    buildMiniApp: (input: { chatKey: string; description: string; starter?: string | null }) =>
+      request<{ miniApp: MiniAppDetail }>('POST', '/api/mobile/mini-apps', input),
+    miniAppAction: (id: string, action: MiniAppAction) =>
+      request<{ miniApp: MiniAppDetail }>('POST', `/api/mobile/mini-apps/${enc(id)}/action`, action),
+    /** Ask the bot that owns it to change it. */
+    askMiniApp: (id: string, text: string) => request<{ miniApp: MiniAppDetail }>('POST', `/api/mobile/mini-apps/${enc(id)}/ask`, { text }),
+    undoMiniApp: (id: string) => request<{ miniApp: MiniAppDetail }>('POST', `/api/mobile/mini-apps/${enc(id)}/undo`),
+    updateMiniApp: (id: string, patch: { hidden?: boolean; sort?: number }) =>
+      request<{ miniApp: MiniAppDetail }>('PATCH', `/api/mobile/mini-apps/${enc(id)}`, patch),
+    deleteMiniApp: (id: string) => request<null>('DELETE', `/api/mobile/mini-apps/${enc(id)}`),
+    /** The mini-app in a bot's chat reply, saved if it is new. */
+    miniAppFromMessage: (chatKey: string, messageId: string) =>
+      request<{ miniApp: MiniAppDetail }>('POST', '/api/mobile/mini-apps/from-message', { chatKey, messageId }),
 
     createInboxBot: (input: { name: string; webhookUrl?: string | null }) =>
       request<CreatedInboxBot>('POST', '/api/mobile/inbox-bots', input),

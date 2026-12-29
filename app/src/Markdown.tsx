@@ -8,6 +8,8 @@ import { bubbleRoom, fitWidths, naturalWidths } from './tableLayout'
 import { splitMentions } from './mentions'
 import { MESSAGE_FONT_CAP, useEffectiveScheme, usePalette, useTextColor, type Palette } from './theme'
 import { t } from './i18n'
+import { MINI_APP_FENCE } from '../shared/miniApp'
+import { MiniAppChatCard } from './miniApp/MiniAppCard'
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' })
 
@@ -120,10 +122,10 @@ function Inlines({ nodes, color, link, mentions, dim }: { nodes: Inline[]; color
  * `trailing`: drawn at the end of the last line (the room the bubble's time sits in).
  * `labels`: an alert's "Label:" at each line start drawn dim.
  */
-export function Markdown({ text, parsed, mentions, bg, trailing, labels }: { text: string; parsed?: Block[]; mentions?: readonly MentionMember[]; bg?: string; trailing?: ReactNode; labels?: boolean }) {
+export function Markdown({ text, parsed, reading = false, mentions, bg, trailing, labels }: { text: string; parsed?: Block[]; reading?: boolean; mentions?: readonly MentionMember[]; bg?: string; trailing?: ReactNode; labels?: boolean }) {
   const p = usePalette()
   const blocks = useMemo(() => parsed ?? parseMarkdown(text), [text, parsed])
-  const base = { color: p.text, fontSize: 15, lineHeight: 21 }
+  const base = { color: p.text, fontSize: reading ? 16 : 15, lineHeight: reading ? 26 : 21 }
   const lastBlock = blocks.length - 1
   const para = (c: Inline[], extra?: object, end?: boolean, heading = false) => (
     <Text accessibilityRole={heading ? 'header' : undefined} style={[base, extra]} maxFontSizeMultiplier={MESSAGE_FONT_CAP}>
@@ -133,14 +135,19 @@ export function Markdown({ text, parsed, mentions, bg, trailing, labels }: { tex
   )
   const render = (b: Block, k: number) => {
     const end = k === lastBlock
-    const gap = k > 0 ? { marginTop: 10 } : null
+    const previous = blocks[k - 1]
+    const spacing = !reading ? 10
+      : previous?.t === 'h' ? 6
+      : b.t === 'h' || b.t === 'hr' ? 18
+      : 10
+    const gap = k > 0 ? { marginTop: spacing } : null
     switch (b.t) {
       case 'p':
         return <View key={k} style={gap}>{para(b.c, undefined, end)}</View>
       case 'h':
         return (
           <View key={k} style={gap}>
-            {para(b.c, { fontWeight: '700', fontSize: b.level <= 2 ? 19 : 16, lineHeight: b.level <= 2 ? 26 : 23 }, end, true)}
+            {para(b.c, reading ? styles.readingHeading : { fontWeight: '700', fontSize: b.level <= 2 ? 19 : 16, lineHeight: b.level <= 2 ? 26 : 23 }, end, true)}
           </View>
         )
       case 'ul':
@@ -148,8 +155,8 @@ export function Markdown({ text, parsed, mentions, bg, trailing, labels }: { tex
         return (
           <View key={k} style={gap}>
             {b.items.map((item, j) => (
-              <View key={j} style={styles.item}>
-                <Text style={[base, styles.marker, { color: p.secondary }]} maxFontSizeMultiplier={MESSAGE_FONT_CAP}>{b.t === 'ul' ? '•' : `${b.start + j}.`}</Text>
+              <View key={j} style={[styles.item, reading && { marginTop: j ? 6 : 0 }]}>
+                <Text style={[base, styles.marker, { color: p.secondary }]} maxFontSizeMultiplier={MESSAGE_FONT_CAP}>{b.t === 'ul' ? '•' : b.circled ? String.fromCharCode(0x2460 + j) : `${b.start + j}.`}</Text>
                 {/* flexShrink, not flex: 1. A flex: 1 item reports no width of its own, so a
                     bubble holding only short headings and a list shrank to the headings. */}
                 <View style={{ flexShrink: 1 }}>{para(item, undefined, end && j === b.items.length - 1)}</View>
@@ -166,11 +173,13 @@ export function Markdown({ text, parsed, mentions, bg, trailing, labels }: { tex
           </View>
         )
       case 'code':
+        // A bot's mini-app: a card that opens it, never the JSON (src/miniApp).
+        if (b.lang === MINI_APP_FENCE) return <View key={k} style={gap}><MiniAppChatCard code={b.s} /></View>
         return <CodeBlock key={k} lang={b.lang} code={b.s} style={gap} />
       case 'hr':
-        return <View key={k} style={[styles.hr, { backgroundColor: p.border }]} />
+        return <View key={k} style={[styles.hr, reading && gap, reading && { marginBottom: 0 }, { backgroundColor: p.border }]} />
       case 'table':
-        return <Table key={k} rows={[b.header, ...b.rows]} style={gap} base={base} bg={bg ?? p.botBubble} mentions={mentions} />
+        return <Table key={k} reading={reading} rows={[b.header, ...b.rows]} style={gap} base={base} bg={bg ?? p.botBubble} mentions={mentions} />
     }
   }
   return <View>{blocks.map(render)}</View>
@@ -337,7 +346,7 @@ function StatusCell({ nodes, raw, p, base, mentions }: { nodes: Inline[]; raw: s
  * readable; on narrow phones wide multi-column tables default to crisp stacked Cards
  * so no header or value clips mid-word, with a one-tap toggle back to Grid.
  */
-function Table({ rows, style, base, bg, mentions }: { rows: Inline[][][]; style: object | null; base: object; bg: string; mentions?: readonly MentionMember[] }) {
+function Table({ rows, style, base, bg, mentions, reading }: { reading: boolean; rows: Inline[][][]; style: object | null; base: object; bg: string; mentions?: readonly MentionMember[] }) {
   const p = usePalette()
   const [modeOverride, setModeOverride] = useState<boolean | null>(null)
   const [boxW, setBoxW] = useState(0)
@@ -352,7 +361,7 @@ function Table({ rows, style, base, bg, mentions }: { rows: Inline[][][]; style:
   const plainRows = useMemo(() => rows.map((r) => r.map((c) => inlineText(c))), [rows])
   const natural = useMemo(() => naturalWidths(plainRows), [plainRows])
   const border = 2 * StyleSheet.hairlineWidth
-  const room = boxW > 0 ? boxW : bubbleRoom(screenW)
+  const room = boxW > 0 ? boxW : bubbleRoom(screenW, reading)
   const widths = useMemo(() => fitWidths(natural, room - border), [natural, room, border])
   const tableW = widths.reduce((a, b) => a + b, 0) + border
   const naturalSum = natural.reduce((a, b) => a + b, 0) + border
@@ -480,6 +489,7 @@ const styles = StyleSheet.create({
   eventTime: { minWidth: 74, flexShrink: 0, fontFamily: MONO, fontVariant: ['tabular-nums'], fontSize: 14, lineHeight: 21 },
   eventBody: { flexShrink: 1, minWidth: 0, fontSize: 15, lineHeight: 21 },
   eventToggle: { minHeight: 44, alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 4 },
+  readingHeading: { fontWeight: '700', fontSize: 18, lineHeight: 26 },
   item: { flexDirection: 'row', marginTop: 4 },
   marker: { minWidth: 18, marginRight: 4 },
   quote: { borderLeftWidth: 3, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 6 },

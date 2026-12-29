@@ -33,10 +33,18 @@ function publish(next: Record<string, Entry>): void {
   for (const l of listeners) l()
 }
 
-/** Drop this entry, unless a newer read has replaced it meanwhile. */
+/**
+ * Drop this entry, unless a newer read has replaced it meanwhile. An older read still standing
+ * (its own write not answered yet) comes back: this one's confirmation does not cover it.
+ */
 function drop(key: string, entry: Entry): void {
   entry.alive = false
   if (reads[key] !== entry) return
+  const back = standing(entry.prev)
+  if (back) {
+    publish({ ...reads, [key]: back })
+    return
+  }
   const { [key]: _gone, ...rest } = reads
   publish(rest)
 }
@@ -183,8 +191,71 @@ export function withAlertReads<T extends CountedBot>(bots: T[], current: Readonl
   return out ?? bots
 }
 
+// The longest a tap's read waits for a chat load that shows its line before the count comes back:
+// past a transcript load's whole retry budget (src/api.ts: three 20 s tries and 3.5 s of pauses).
+export const OPENING_TIMEOUT_MS = 75_000
+
+type Opening = { at: number; read: { confirmed(): void; failed(): void }; timer: ReturnType<typeof setTimeout> }
+const openings = new Map<string, Opening[]>()
+
+function takeOpenings(key: string, keep: (o: Opening) => boolean): Opening[] {
+  const list = openings.get(key) ?? []
+  const taken = list.filter((o) => !keep(o))
+  const left = list.filter(keep)
+  if (left.length) openings.set(key, left)
+  else openings.delete(key)
+  for (const o of taken) clearTimeout(o.timer)
+  return taken
+}
+
+/**
+ * A chat opened from a row showing a count. The count goes at once, not after the chat's first
+ * load, which is a network round trip (seconds from China) while the list stays in view beside
+ * it on the Mac. Read up to the row's newest line, which the chat is about to show. The first
+ * chat load that shows that line takes it over (`claimChatOpening`); if none does in time, the
+ * count comes back after OPENING_TIMEOUT_MS.
+ *
+ * Returns a way to give this tap's count back at once, for a tap that never opened the chat
+ * (src/chatOpen.ts). It does nothing once a chat load has taken the tap over or it has run out,
+ * and it leaves any other tap on the same chat alone.
+ */
+export function noteChatOpening(key: string, at: string | null | undefined): () => void {
+  const ms = at ? Date.parse(at) : NaN
+  if (!Number.isFinite(ms)) return () => {}
+  const read = noteAlertsRead(key, ms)
+  const giveBack = () => {
+    for (const o of takeOpenings(key, (x) => x !== opening)) o.read.failed()
+  }
+  const opening: Opening = { at: ms, read, timer: setTimeout(giveBack, OPENING_TIMEOUT_MS) }
+  openings.set(key, [...(openings.get(key) ?? []), opening])
+  return giveBack
+}
+
+/**
+ * The chat for `key` has loaded lines up to `shownUpTo`. It takes over every tap whose line it
+ * now shows (a load that does not reach it yet, such as one sent before the tap, leaves it for
+ * the next) and must call what this returns once its reads settle: `true` once the server has
+ * them (or nothing was left to read), so the server's count has the last word again, `false` to
+ * bring the count back. Null when there was nothing to take over.
+ */
+export function claimChatOpening(key: string, shownUpTo: number): ((ok: boolean) => void) | null {
+  const taken = takeOpenings(key, (o) => !(o.at <= shownUpTo))
+  if (!taken.length) return null
+  let done = false
+  return (ok) => {
+    if (done) return
+    done = true
+    for (const o of taken) {
+      if (ok) o.read.confirmed()
+      else o.read.failed()
+    }
+  }
+}
+
 /** Sign-out: start over. */
 export function resetAlertReads(): void {
+  for (const list of openings.values()) for (const o of list) clearTimeout(o.timer)
+  openings.clear()
   for (const e of Object.values(reads)) e.alive = false
   for (const t of timers) clearTimeout(t)
   timers.clear()

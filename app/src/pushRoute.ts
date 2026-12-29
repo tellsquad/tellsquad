@@ -3,7 +3,7 @@ import type { PushData } from './types'
 /**
  * Where tapping a notification goes. The server sends `{ type: 'alert', key }`
  * for an alert, `{ type: 'chat', key }` for a 1:1 reply and `{ type: 'group', groupId }`
- * for a group reply (src/lib/botInbox/push.ts). An alert opens the chat of the
+ * for a group reply. An alert opens the chat of the
  * bot that sent it, where alerts are listed with their buttons.
  */
 export function routeForPush(data: PushData | null | undefined): string {

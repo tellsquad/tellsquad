@@ -112,6 +112,7 @@ export function ChatSearch({ chatKey, session, groupId, conversationId, members,
               <ScrollView style={{ backgroundColor: p.chatBg }} contentContainerStyle={styles.detail}>
                 <Text style={[styles.date, { color: p.secondary }]}>{dayLabel(opened.createdAt)}</Text>
                 <Bubble galleryId={opened.id} mine={mine(opened)} humanReply={'speakerKind' in opened && opened.speakerKind === 'user'} text={opened.content} attachmentName={opened.attachmentName}
+                  botReply={'speakerKind' in opened ? opened.speakerKind === 'bot' : opened.role === 'assistant' && !opened.alert}
                   attachmentUrl={opened.attachmentUrl} fileGroup={groupId} chatKey={openedKey?.startsWith('instance:') ? openedKey : undefined}
                   time={time(opened)} saveFrom={name} moderationOptions={lineOptions(opened)} />
               </ScrollView>

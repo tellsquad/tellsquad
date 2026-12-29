@@ -1,4 +1,4 @@
-// Response shapes of the /api/mobile/* routes. Mirrors src/lib/botInbox/*.ts
+// Response shapes of the /api/mobile/* routes. Mirrors the route handlers
 // on the server (bots.ts, chat.ts, groups.ts, alerts.ts, manage.ts); keep in
 // step when those change.
 
@@ -337,7 +337,7 @@ export interface CreatedInboxBot {
   webhookSecret: string
 }
 
-/** `data` of a push the server sends (src/lib/botInbox/push.ts). */
+/** `data` of a push the server sends. */
 export interface PushData {
   type?: string
   alertId?: string
@@ -426,4 +426,31 @@ export interface BlockedPerson {
   name: string
   handle: string | null
   at: string
+}
+
+/** A mini-app in the list (GET /api/mobile/mini-apps): a small live app one of your bots built. */
+export interface MiniAppSummary {
+  id: string
+  /** The bot that owns it: built it, keeps it up to date, and is asked to change it. */
+  chatKey: string
+  title: string
+  icon: string
+  state: 'building' | 'ready' | 'failed'
+  /** The live line under its name. */
+  statusText: string
+  hidden: boolean
+  sort: number
+  /** A build or change the bot is still working on. */
+  pending: { kind: 'build' | 'change'; note: string; since: string } | null
+  /** Why the last build or change did not land (a short code), or null. */
+  error: string | null
+  /** What was asked for in the build or change under way (or the build that failed). */
+  request?: string | null
+  updatedAt: string
+}
+
+export interface MiniAppDetail extends MiniAppSummary {
+  spec: import('../shared/miniApp').MiniAppSpec | null
+  version: number
+  canUndo: boolean
 }

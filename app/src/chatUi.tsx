@@ -28,12 +28,13 @@ import { openInOtherApp } from './fileActions'
 import { isImageAttachment, linkParts } from './format'
 import { errorMessage } from './hooks'
 import { Markdown, MentionText, type MentionMember } from './Markdown'
-import { endsInText, parseMarkdown } from './markdownParse'
+import { MiniAppMessage } from './miniApp/MiniAppCard'
+import { endsInText, MAX_MARKDOWN_CHARS, parseMarkdown, readingBlocks } from './markdownParse'
 import { mentionHandle, mentionMatches } from './mentions'
 import { LEVEL_BARS } from './speechPause'
 import type { LevelStore } from './useVoiceInput'
 import { MESSAGE_FONT_CAP, useEffectiveScheme, usePalette } from './theme'
-import { MAX_BUBBLE_WIDTH } from './tableLayout'
+import { COMPACT_BUBBLE, MAX_BUBBLE_WIDTH, READING_BUBBLE } from './tableLayout'
 import { stepWords } from './steps'
 import { toast } from './toast'
 import { commandComplete, commandHint, commandMatches, commandPick, commandSections, moveHighlight } from './commands'
@@ -123,6 +124,7 @@ export function ChatHeader({
 export function Bubble({
   mine,
   humanReply = false,
+  botReply = false,
   onOpenQuote,
   highlighted,
   focusId,
@@ -151,6 +153,7 @@ export function Bubble({
   onSendNow,
   onRetryQueued,
   galleryId,
+  miniAppChat,
   saveFrom,
   repeatedAlertTitle = false,
   groupFirst = true,
@@ -161,6 +164,7 @@ export function Bubble({
   highlighted?: boolean
   focusId?: string
   humanReply?: boolean
+  botReply?: boolean
   mine: boolean
   text: string
   attachmentUrl?: string | null
@@ -204,6 +208,8 @@ export function Bubble({
   onRetryQueued?: () => void
   /** The message's id: its pictures join the chat's viewer (a GalleryProvider) to swipe through. */
   galleryId?: string
+  /** The 1:1 bot chat this is in: a mini-app the bot sent here can be opened (with `galleryId` as the message). */
+  miniAppChat?: string
   /** The chat's name: the long-press menu offers "Save to Saved", labelled as saved from it. */
   saveFrom?: string
   /** First / last of a run of messages from the same side, as Telegram groups them: only the last has a tail. */
@@ -411,11 +417,17 @@ export function Bubble({
   const urgent = !mine && alert?.priority === 'urgent'
   const timeColor = mine ? p.mineMeta : urgent ? p.secondary : wallpaperBubbles?.incomingTime ?? p.secondary
   const bubbleColor = mine ? p.mineBubble : urgent ? p.urgentBg : incomingColor
-  // Telegram: the time sits at the end of the last line of text, in room kept for it there.
-  // Only when text ends the bubble (no file rows or buttons under it) and that text is a line.
-  const blocks = useMemo(() => !mine && body ? parseMarkdown(body) : undefined, [body, mine])
+  // Only long, standalone bot replies. History, search and streaming share the same display path.
+  const reading = botReply && !mine && !alert && !attachmentUrl && !attachmentName && !localUri && !mediaFiles.length && body.length >= 120
+  const layout = reading ? READING_BUBBLE : COMPACT_BUBBLE
+  const blocks = useMemo(() => {
+    if (mine || !body) return undefined
+    const parsed = parseMarkdown(body)
+    return reading && body.length <= MAX_MARKDOWN_CHARS ? readingBlocks(parsed) : parsed
+  }, [body, mine, reading])
+  // Compact messages can reserve space at the end of the last line for the time.
   const inlineTime =
-    !report && !!time && !typing && !sending && !!body && mediaFiles.length === 0 && !(alert && alert.actions.length > 0 && onAction) && (mine || (blocks && endsInText(blocks)))
+    !reading && !report && !!time && !typing && !sending && !!body && mediaFiles.length === 0 && !(alert && alert.actions.length > 0 && onAction) && (mine || (blocks && endsInText(blocks)))
   const timeRoom = inlineTime ? (
     // Painted in the bubble's own colour: Android draws a nested 'transparent' Text in full colour,
     // which showed the time twice there. Not selectable, or a selection's highlight shows it on the Mac.
@@ -430,7 +442,7 @@ export function Bubble({
     ? { borderTopRightRadius: near.top, borderBottomRightRadius: near.bottom }
     : { borderTopLeftRadius: near.top, borderBottomLeftRadius: near.bottom }
   return (
-    <View style={{ width: report ? '100%' : mine ? '80%' : '88%', maxWidth: mine ? Math.min(MAX_BUBBLE_WIDTH, 520) : MAX_BUBBLE_WIDTH, alignSelf: mine ? 'flex-end' : 'flex-start', alignItems: mine ? 'flex-end' : 'flex-start' }}>
+    <View style={{ width: report ? '100%' : mine ? '80%' : `${layout.width}%`, maxWidth: mine ? Math.min(MAX_BUBBLE_WIDTH, 520) : MAX_BUBBLE_WIDTH, alignSelf: mine ? 'flex-end' : 'flex-start', alignItems: mine ? 'flex-end' : 'flex-start' }}>
       <Pressable
         ref={bubbleRef}
         nativeID={focusId}
@@ -439,6 +451,7 @@ export function Bubble({
         delayLongPress={350}
         style={[
           styles.bubble,
+          reading && styles.readingBubble,
           showsImage ? { width: imageWidth + 2 * BUBBLE_PAD_IMAGE, paddingHorizontal: BUBBLE_PAD_IMAGE, paddingTop: BUBBLE_PAD_IMAGE } : null,
           { backgroundColor: bubbleColor },
           wallpaperBubbles?.outline ?? (!urgent ? { borderWidth: StyleSheet.hairlineWidth, borderColor: mine ? p.mineBubbleBorder : p.botBubbleBorder } : null),
@@ -513,7 +526,11 @@ export function Bubble({
         ) : null}
         {viewerSource && !openInGallery ? <ImageViewer source={viewerSource} name={attachmentName || t('chat.imageAlt')} visible={viewing} onClose={() => setViewing(false)} /> : null}
         {typing && steps?.length ? <WorkSteps steps={steps} spaced={!!text} /> : typing && !text ? <TypingDots /> : null}
-        {report ? <VisitorSummary report={report} /> : body && !mine ? <Markdown text={body} parsed={blocks} mentions={mentions} bg={bubbleColor} labels={!!alert} trailing={timeRoom} /> : null}
+        {report ? <VisitorSummary report={report} /> : body && !mine ? (
+          <MiniAppMessage.Provider value={miniAppChat && galleryId ? { chatKey: miniAppChat, messageId: galleryId, typing: !!typing } : null}>
+            <Markdown text={body} parsed={blocks} reading={reading} mentions={mentions} bg={bubbleColor} labels={!!alert} trailing={timeRoom} />
+          </MiniAppMessage.Provider>
+        ) : null}
         {mediaFiles.length > 0 && <View style={mediaFiles.length > 1 ? { flexDirection: 'row', flexWrap: 'wrap', width: 252, maxWidth: '100%', gap: 6 } : undefined}>
         {mediaFiles.map((f, i) => (
           <View key={`${i}:${f.value}`} style={{ marginTop: body ? 6 : 0, width: mediaFiles.length > 1 ? '48%' : undefined }}>
@@ -567,7 +584,7 @@ export function Bubble({
           </View>
         ) : inlineTime ? (
           <Text
-            style={[styles.timeInline, { color: timeColor, right: showsImage ? (mine ? CAPTION_INSET + BUBBLE_PAD_IMAGE : BUBBLE_PAD_IMAGE) : BUBBLE_PAD_X }]}
+            style={[styles.timeInline, { color: timeColor, right: showsImage ? (mine ? CAPTION_INSET + BUBBLE_PAD_IMAGE : BUBBLE_PAD_IMAGE) : COMPACT_BUBBLE.padding }]}
             maxFontSizeMultiplier={MESSAGE_FONT_CAP}
           >
             {time}
@@ -1424,8 +1441,6 @@ function imageBoxWidth(ratio: number) {
 
 /** A photo sits close to the bubble's edge; its caption and time keep the usual text inset. */
 const BUBBLE_PAD_IMAGE = 4
-/** A text bubble's side padding (the inline time sits this far from the edge). */
-const BUBBLE_PAD_X = 10
 const CAPTION_INSET = 13 - BUBBLE_PAD_IMAGE
 
 /** A photo's box in a bubble: wide ones keep the full width, tall ones narrow to keep their shape. */
@@ -1550,7 +1565,8 @@ const styles = StyleSheet.create({
   voiceLevels: { flexDirection: 'row', alignItems: 'center', gap: 2, height: 20, marginRight: 8 },
   voiceBar: { width: 3, borderRadius: 2 },
   selectBar: { position: 'absolute', top: 0, left: 0, right: 0, height: SELECT_BAR_H, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth },
-  bubble: { maxWidth: '100%', paddingHorizontal: BUBBLE_PAD_X, paddingTop: 7, paddingBottom: 6, borderRadius: 16, boxShadow: '0 1px 1px rgba(16, 35, 48, 0.12)' },
+  bubble: { maxWidth: '100%', paddingHorizontal: COMPACT_BUBBLE.padding, paddingTop: 7, paddingBottom: 6, borderRadius: 16, boxShadow: '0 1px 1px rgba(16, 35, 48, 0.12)' },
+  readingBubble: { paddingHorizontal: READING_BUBBLE.padding, paddingTop: 16, paddingBottom: 12 },
   // Room for the tail, so bubbles in a run line up whether or not they have one.
   reportCard: { alignSelf: 'stretch', marginHorizontal: 4, marginVertical: 3, paddingHorizontal: 15, paddingTop: 12, paddingBottom: 0, borderRadius: 12, borderTopLeftRadius: 12, borderBottomLeftRadius: 12, boxShadow: 'none' },
   reportFooter: { marginTop: 9, borderTopWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 40 },

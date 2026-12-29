@@ -1,6 +1,6 @@
 /**
- * The coding agents a coding workspace's sub-bot can run, as the server lists them
- * (src/lib/codingWorkspace/agents.ts). Product names, so not translated.
+ * The coding agents a coding workspace's sub-bot can run, as the server lists them.
+ * Product names, so not translated.
  */
 export const CODING_AGENTS = [
   { id: 'opencode', label: 'OpenCode' },

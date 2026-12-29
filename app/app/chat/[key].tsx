@@ -16,7 +16,8 @@ import { canExportMessage } from '../../src/conversationText'
 import { useVoiceInput } from '../../src/useVoiceInput'
 import { canReadConversation, isViewing, setViewing, useConversationWindowFocus } from '../../src/viewing'
 import { chatReadPoint, markChatSeen } from '../../src/chatSeen'
-import { noteAlertsRead } from '../../src/alertReads'
+import { claimChatOpening, noteAlertsRead } from '../../src/alertReads'
+import { noteChatShown } from '../../src/chatOpen'
 import { AttachSheet, Bubble, ChatHeader, ChatIntro, ChatWallpaper, Composer, DaySeparator, SelectionLayer, StarterChip, groupEdges } from '../../src/chatUi'
 import { currentStep } from '../../src/steps'
 import { clockTime, dayKey, dayLabel, sendingWord } from '../../src/format'
@@ -208,6 +209,16 @@ export default function ChatScreen() {
   const botReady = power === null || power === 'on' || power === 'trouble'
 
   const markedRead = useRef(new Set<string>())
+  // Alert reads sent from here and not answered yet: true once the server has them.
+  const alertWrites = useRef(new Set<Promise<boolean>>())
+  // This screen itself in front, not just this chat: a closing copy of it must not take a new tap.
+  const screenFocused = useRef(false)
+  useFocusEffect(useCallback(() => {
+    screenFocused.current = true
+    return () => {
+      screenFocused.current = false
+    }
+  }, []))
   // Lines still on their way: a poll that lands meanwhile must not wipe them off screen.
   // Each with the server ids that existed when it was sent, so its own server copy is recognised.
   // Kept outside this screen (src/inFlight), so a line sent before leaving the chat is still shown on coming back.
@@ -257,7 +268,16 @@ export default function ChatScreen() {
       // An external bot's alerts read here count as read.
       const freshAlerts = r.messages.filter(m => m.alert && shownInTranscript(m) && !markedRead.current.has(m.id))
       const fresh = freshAlerts.map(m => m.id)
-      if (fresh.length && !asked && isViewing({ type: 'chat', key }) && canReadConversation()) {
+      const reading = !asked && isViewing({ type: 'chat', key }) && canReadConversation()
+      // A count hidden when this chat was tapped open (src/navigation.ts), once these lines reach it.
+      // Only the screen being read takes it over: a closing one's late poll leaves it for the new one.
+      let shownUpTo = -Infinity
+      for (const m of r.messages) {
+        const ms = Date.parse(m.createdAt)
+        if (ms > shownUpTo) shownUpTo = ms
+      }
+      const settleOpening = reading && screenFocused.current && mounted.current ? claimChatOpening(key, shownUpTo) : null
+      if (fresh.length && reading) {
         for (const id of fresh) markedRead.current.add(id)
         // The Chats list drops this chat's count now, not on its next poll (src/alertReads.ts).
         // Up to the newest alert shown, not a later reply: alerts and replies are read separately on
@@ -265,10 +285,23 @@ export default function ChatScreen() {
         // Only the alerts this request marks: not a hidden one (a silent reply), nor one an earlier
         // request, perhaps still on its way, already covers.
         const read = noteAlertsRead(key, Math.max(...freshAlerts.map(m => Date.parse(m.createdAt)).filter(Number.isFinite)))
-        api.markAlertsRead(fresh, key.startsWith('inbox_bot:') ? key.slice('inbox_bot:'.length) : undefined).then(read.confirmed, () => {
+        const write = api.markAlertsRead(fresh, key.startsWith('inbox_bot:') ? key.slice('inbox_bot:'.length) : undefined).then(() => {
+          read.confirmed()
+          return true
+        }, () => {
           for (const id of fresh) markedRead.current.delete(id)
           read.failed()
+          return false
         })
+        alertWrites.current.add(write)
+        void write.then(() => alertWrites.current.delete(write))
+      }
+      if (settleOpening) {
+        // Alerts shown here may still be on their way to the server from an earlier load: only
+        // once every read now in flight has landed does the server's count have the last word.
+        const writes = [...alertWrites.current]
+        if (!writes.length) settleOpening(true)
+        else void Promise.all(writes).then((oks) => settleOpening(oks.every(Boolean)))
       }
       setBusy(r.busy)
       if (r.botStatus !== undefined) setBotStatus(r.botStatus)
@@ -438,6 +471,11 @@ export default function ChatScreen() {
   }
   const shownId = session?.id
   useFocusEffect(useCallback(() => setViewing({ type: 'chat', key, session: shownId }), [key, shownId]))
+  // Tells a tap that asked for this chat that it arrived (src/chatOpen.ts). Not an earlier
+  // session: it never takes over the tap's count, so it is not the chat the tap asked for.
+  useFocusEffect(useCallback(() => {
+    if (!viewSession) noteChatShown(key)
+  }, [key, viewSession]))
   // Read while open here and on leaving: the Chats list's "answer ready" tick is per phone. Not
   // past a reply still being written (it keeps the time it started), and not from an older session.
   const windowFocused = useConversationWindowFocus()
@@ -960,6 +998,7 @@ export default function ChatScreen() {
                 quoteTitle={replyLinks.quoteTitle.get(item.id)} onOpenQuote={source ? () => live.current.jumpToReply(source) : undefined}
                 galleryId={item.id}
                 mine={item.role === 'user'}
+                botReply={item.role === 'assistant' && !item.alert}
                 text={item.content}
                 attachmentUrl={item.attachmentUrl}
                 attachmentName={item.attachmentName}
@@ -970,6 +1009,7 @@ export default function ChatScreen() {
                 failureNotice={failureNotice}
                 localUri={item.file?.uri ?? sentFiles.current.get(item.id) ?? null}
                 chatKey={key.startsWith('instance:') ? key : undefined}
+                miniAppChat={key.startsWith('instance:') || key.startsWith('inbox_bot:') ? key : undefined}
                 queued={queue.some((q) => q.id === item.id) ? queuedLabel : null}
                 onCancel={() => setQueue((q) => q.filter((x) => x.id !== item.id))}
                 alert={item.alert}

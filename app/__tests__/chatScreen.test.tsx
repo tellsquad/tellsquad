@@ -1,7 +1,10 @@
+import { Dimensions, Platform } from 'react-native'
+import { iPadListWidth } from '../src/DesktopShell'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons'
 import { useLocalSearchParams } from 'expo-router'
+import * as Clipboard from 'expo-clipboard'
 import * as viewing from '../src/viewing'
 import * as wallpaper from '../src/wallpaper'
 import { ApiError } from '../src/api'
@@ -91,6 +94,7 @@ function makeApi(overrides: Record<string, jest.Mock> = {}) {
 
 // eslint-disable-next-line import/first
 import ChatScreen from '../app/chat/[key]'
+import { ChatSearch } from '../src/ChatSearch'
 import GroupScreen from '../app/group/[id]'
 import NewGroup from '../app/new-group'
 import GroupsTab from '../app/(tabs)/groups'
@@ -105,6 +109,43 @@ async function openChat() {
   await waitFor(() => expect(mockApi.chatMessages).toHaveBeenCalled())
   return input
 }
+
+it('keeps the composer mounted when an iPad rotates or enters narrow Split View', async () => {
+  const pad = Object.getOwnPropertyDescriptor(Platform, 'isPad')
+  const original = Dimensions.get('window')
+  const resize = (width: number, height: number) => {
+    const window = { ...original, width, height }
+    Dimensions.set({ window, screen: window })
+  }
+  try {
+    Object.defineProperty(Platform, 'isPad', { configurable: true, value: true })
+    resize(834, 1112)
+    mockApi = makeApi({
+      fileBots: jest.fn(async () => ({ fileBots: [] })),
+      groups: jest.fn(async () => ({ groups: [] })),
+      friends: jest.fn(async () => ({ friends: [] })),
+    })
+    const input = await openChat()
+    expect(iPadListWidth(834)).toBe(278)
+    expect(await screen.findByText('Chats')).toBeTruthy()
+    await fireEvent.changeText(input, 'Draft on iPad')
+    await act(async () => resize(1112, 834))
+    expect(iPadListWidth(1112)).toBe(360)
+    expect(screen.getByText('Chats')).toBeTruthy()
+    await act(async () => resize(507, 834))
+    expect(screen.queryByText('Chats')).toBeNull()
+    expect(screen.getByDisplayValue('Draft on iPad')).toBe(input)
+    await act(async () => resize(744, 1133))
+    expect(await screen.findByText('Chats')).toBeTruthy()
+    expect(screen.getByDisplayValue('Draft on iPad')).toBe(input)
+  } finally {
+    await screen.unmount()
+    resize(original.width, original.height)
+    if (pad) Object.defineProperty(Platform, 'isPad', pad)
+    else Reflect.deleteProperty(Platform, 'isPad')
+    clearDrafts()
+  }
+})
 
 it.each([false, true])('submits all nine selected bots in order (editing = %s)', async (editing) => {
   const bots = Array.from({ length: 9 }, (_, i) => ({
@@ -141,6 +182,61 @@ it('renders inferred and saved topic icons on the Groups tab alongside bot count
   expect(general.getByText('2')).toBeVisible()
   expect(MaterialCommunityIcons).toHaveBeenCalledWith(expect.objectContaining({ name: 'basket-outline' }), undefined)
   expect(MaterialCommunityIcons).toHaveBeenCalledWith(expect.objectContaining({ name: 'book-open-variant' }), undefined)
+})
+
+it('uses reading typography only for long bot replies loaded from chat history', async () => {
+  const detail = '请仔细核对车票上的出发时间。'.repeat(10)
+  const messages = [
+    { id: 'reply', role: 'assistant', content: '准备事项：\n\n' + detail, createdAt: '2026-01-15T13:02:00Z' },
+    { id: 'short', role: 'assistant', content: '短消息', createdAt: '2026-01-15T13:03:00Z' },
+    { id: 'alert', role: 'assistant', content: '定时提醒' + detail, createdAt: '2026-01-15T13:04:00Z', alert: { title: null, actions: [] } },
+    { id: 'mine', role: 'user', content: '我的消息' + detail, createdAt: '2026-01-15T13:05:00Z' },
+  ]
+  mockApi = makeApi({ chatMessages: jest.fn(async () => ({ messages, busy: false })) })
+  await openChat()
+  expect(await screen.findByText('准备事项：')).toHaveStyle({ fontSize: 18, fontWeight: '700' })
+  expect(screen.getByText(detail)).toHaveStyle({ fontSize: 16, lineHeight: 26 })
+  for (const label of [/^短消息/, /^定时提醒/]) {
+    expect(screen.getByText(label)).toHaveStyle({ fontSize: 15, lineHeight: 21 })
+  }
+  expect(screen.getByText(/^我的消息/)).toHaveStyle({ fontSize: 15, lineHeight: 22 })
+})
+
+it('formats group bot history and copies its original numbered text', async () => {
+  store.clear()
+  const detail = '核对出发时间。'.repeat(12)
+  const content = '准备事项：\n\n① 车票\n\n' + detail + '\n\n② 证件\n\n' + detail + ' [1]'
+  const messages = [
+    { id: 'bot', speakerKind: 'bot', speakerName: 'Guide', content, createdAt: '2026-01-15T13:02:00Z' },
+    { id: 'other', speakerKind: 'user', speakerName: 'Sam', mine: false, content: '群友' + detail.repeat(2), createdAt: '2026-01-15T13:03:00Z' },
+  ]
+  mockApi = makeApi({ groupMessages: jest.fn(async () => ({
+    group: { id: 'g1', name: 'Team', members: [], people: [] }, conversationId: 'c1', messages, checks: [], turn: null,
+  })) })
+  await render(<SafeAreaProvider initialMetrics={metrics}><GroupScreen /></SafeAreaProvider>)
+  const heading = await screen.findByText('准备事项：')
+  expect(heading).toHaveStyle({ fontSize: 18 })
+  expect(screen.getByText(/^群友/)).toHaveStyle({ fontSize: 15 })
+  const copy = jest.spyOn(Clipboard, 'setStringAsync').mockResolvedValue(true)
+  try {
+    await fireEvent(heading, 'longPress')
+    await fireEvent.press(await screen.findByText('Copy'))
+    await waitFor(() => expect(copy).toHaveBeenCalledWith(content), { timeout: 2000 })
+  } finally {
+    copy.mockRestore()
+  }
+})
+
+it('uses the same layout when a search result opens outside the loaded history', async () => {
+  const content = '准备事项：\n\n' + '核对出发时间。'.repeat(24)
+  const messages = [{ id: 'old', role: 'assistant', content, createdAt: '2026-01-15T13:02:00Z' }]
+  mockApi = makeApi({ searchChatMessages: jest.fn(async () => ({ search: true, messages })) })
+  await render(<SafeAreaProvider initialMetrics={metrics}>
+    <ChatSearch chatKey={KEY} name="Guide" onClose={jest.fn()} showInChat={() => false} />
+  </SafeAreaProvider>)
+  await fireEvent.changeText(screen.getByPlaceholderText('Search this chat'), '准备')
+  await fireEvent.press(await screen.findByText(/^准备事项/))
+  expect(await screen.findByText('准备事项：')).toHaveStyle({ fontSize: 18 })
 })
 
 it('shows the coding icon for a key-only notification before a bot lookup succeeds', async () => {

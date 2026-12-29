@@ -1,5 +1,4 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { localPins } from './listPreferences'
 import { t } from './i18n'
 import { usePalette } from './theme'
 import { Alert } from './notice'
@@ -33,9 +32,8 @@ export function toggleKey(keys: string[], key: string) {
   return keys.includes(key) ? keys.filter(k => k !== key) : [...keys, key]
 }
 
-export function useLocalPins(list: 'groups' | 'chats') {
-  const store = localPins[list]
-  const pins = store.useValue()
-  const toggle = (id: string) => store.set(toggleKey(store.snapshot(), id))
-  return { pins, toggle }
+// Stable sort leaves unpinned rows in their existing time or follow-up order.
+export function inPinOrder<T>(rows: T[], pins: readonly string[], key: (row: T) => string): T[] {
+  const rank = new Map(pins.map((id, i) => [id, i]))
+  return [...rows].sort((a, b) => (rank.get(key(a)) ?? pins.length) - (rank.get(key(b)) ?? pins.length))
 }

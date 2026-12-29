@@ -1,5 +1,5 @@
 // When a spoken message is over. A copy of listenForPause in the web app's
-// src/lib/voice/chatVoice.ts (this app is its own package); change both together.
+// code (this app is its own package); change both together.
 
 /** A pause this long after speech ends the recording, and the text is fetched straight away. */
 export const PAUSE_ENDS_SPEECH_MS = 1500
