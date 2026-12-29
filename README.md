@@ -53,6 +53,14 @@ Call `list_chats` and verify the intended recipient, the exact chat ID and `canS
 
 Have a trusted client encode the file locally. Do not paste private files into a model prompt. Check the conversation before retrying a timed-out send.
 
+### Withdraw a message or attachment
+
+Use an updated app and server. Create a new connection, choose individual direct chats, enable sending and turn on permanent removal separately. Existing keys keep their original permissions. A connection with this permission can withdraw **any message you sent** in those writable direct chats, including messages sent before setup. It cannot withdraw someone else’s messages or operate in groups or bot chats.
+
+Only on your explicit request, the agent should check `list_chats` and `read_messages`, then call `withdraw_message` with the exact chat and message IDs. Use the message’s `id` on Launch or its decimal `seq` as a string on a standalone server. For example, a standalone call could use `{"chat":"<chat ID>","messageId":"42"}`. A send receipt’s `turnId` is not a message ID.
+
+There is no separate recall deadline while the message and access still exist. Withdrawal removes the line and its attachment from both sides of the chat. It cannot erase downloaded copies, notifications or evidence already retained for moderation. Check the chat before retrying an uncertain result.
+
 ## Source tree
 
 | Folder | What |

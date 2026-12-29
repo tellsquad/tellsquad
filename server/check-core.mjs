@@ -533,3 +533,56 @@ test('leaving the only writable direct chat keeps the remaining grant visible an
   await call('revokeAgent', { id }, a)
   assert.deepEqual((await call('agents', {}, a)).agents, [])
 })
+
+test('withdrawal needs separate consent, respects sender and scope, and never reuses IDs', async (t) => {
+  const { user, call, app } = fixture(t, { fileStore })
+  const a = await user('a@example.org'), b = await user('b@example.org')
+  const { room } = await call('create', { kind: 'direct', title: 'Pair' }, a)
+  await call('join', await call('invite', { room }, a), b)
+  const group = await call('create', { kind: 'group', title: 'Group' }, a)
+  const other = await call('create', { kind: 'direct', title: 'Other' }, a)
+  for (const chat of [room, group.room, other.room]) await call('send', { room: chat, body: 'Original' }, a)
+  const grant = { label: 'Writer', write: true, chats: [room, group.room, other.room], sendChats: [room, group.room] }
+  const rpc = rpcFor(app)
+  const tools = async (key) => (await rpc(key, 'tools/list')).result.tools
+  const invoke = (key, args = {}) => rpc(key, 'tools/call', {
+    name: 'withdraw_message', arguments: { chat: room, messageId: '1', ...args },
+  })
+  const rejected = (res) => assert.ok(res.error || res.result.isError)
+  for (const data of [{ label: 'Reader', chats: [room], write: false },
+    { label: 'Bots', chats: [], allBots: true, scopeVersion: 3, write: true },
+    { label: 'Group', chats: [group.room], write: true }]) {
+    await call('addAgent', { ...data, withdraw: true }, a, 400)
+  }
+  const old = await call('addAgent', grant, a)
+  assert.ok(!(await tools(old.key)).some((tool) => tool.name === 'withdraw_message'))
+  rejected(await invoke(old.key))
+  const { key, id } = await call('addAgent', { ...grant, files: true, withdraw: true }, a)
+  const list = await call('agents', { scopeVersion: 2, supportsAllBots: true }, a)
+  assert.equal(list.supportsWithdraw, true)
+  assert.deepEqual(list.agents.filter((g) => g.withdraw).map((g) => g.id), [id])
+  assert.equal((await tools(key)).find((tool) => tool.name === 'withdraw_message').annotations.destructiveHint, true)
+  for (const patch of [{ chat: other.room }, { chat: group.room }, { messageId: '01' }, { messageId: 1 }, { extra: true }])
+    rejected(await invoke(key, patch))
+  for (const chat of [room, group.room, other.room]) assert.equal((await call('read', { room: chat }, a)).messages.length, 1)
+  assert.deepEqual(JSON.parse((await invoke(key)).result.content[0].text), { withdrawn: true, messageId: '1' })
+  assert.equal((await call('read', { room }, b)).messages.length, 0)
+  const sent = await rpc(key, 'tools/call', { name: 'send_file',
+    arguments: { chat: room, filename: 'sample.bin', contentBase64: 'QQ==' } })
+  const { seq } = JSON.parse(sent.result.content[0].text)
+  assert.ok(seq > 1)
+  rejected(await invoke(key))
+  await call('download', { room, seq }, b)
+  assert.equal(JSON.parse((await invoke(key, { messageId: String(seq) })).result.content[0].text).withdrawn, true)
+  await call('download', { room, seq }, b, 404)
+  await call('send', { room, body: 'Theirs' }, b)
+  await call('send', { room, body: 'New' }, a)
+  const [theirs, mine] = (await call('read', { room }, b)).messages
+  assert.ok(theirs.seq > seq)
+  rejected(await invoke(key, { messageId: String(theirs.seq) }))
+  await call('block', { person: mine.sender }, b)
+  rejected(await invoke(key, { messageId: String(mine.seq) }))
+  assert.deepEqual((await call('read', { room }, a)).messages.map((m) => m.body), ['Theirs', 'New'])
+  await call('revokeAgent', { id }, a)
+  await rpc(key, 'tools/list', {}, 401)
+})

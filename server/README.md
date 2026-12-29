@@ -91,6 +91,7 @@ From Chats, choose **Connect an agent (MCP)**. Each connection has its own priva
 | `read_messages` | Takes a `chat` ID and an optional `limit` from 1 to 50. Returns the latest text messages in chronological order, 10 by default. |
 | `send_message` | Available only with sending enabled. Takes a `chat` ID and `text` of up to 3,000 UTF-16 code units. Sends as the user. Read the chat later for a bot reply. |
 | `send_file` | Requires [file access](#optional-direct-chat-attachments). Takes a direct `chat` ID, `filename`, standard padded `contentBase64` and optional `caption` and `mimeType`. The server ignores the supplied MIME type. |
+| `withdraw_message` | Requires separate [withdrawal permission](../README.md#withdraw-a-message-or-attachment) on a new writable direct connection. Use the exact `chat` and decimal `messageId` string from the message’s `seq`. Permanently removes your own message and its attachment for both members. |
 | `create_bot` | Creates a notification bot with a `name` and returns its ID. Rotate its key in the app if you need a separate credential. |
 | `rename_bot` | Renames an owned bot using its `chat` ID and a new `name`. |
 | `post_alert` | Posts `text` as the bot identified by `chat`. |

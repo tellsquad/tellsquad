@@ -276,8 +276,8 @@ it('keeps Cloud management and custom chat consent separate', async () => {
   }
 })
 
-it('lets Launch users choose current friends without granting all bots or former contacts', async () => {
-  const agentAccess = jest.fn().mockResolvedValueOnce({ agents: [], scopeVersion: 3 }).mockResolvedValueOnce({ key, id, expires })
+it('requires fresh consent for withdrawal in selected Launch friend chats', async () => {
+  const agentAccess = jest.fn().mockResolvedValueOnce({ agents: [], scopeVersion: 3, supportsWithdraw: true }).mockResolvedValueOnce({ key, id, expires })
   const api = {
     agentAccess, session: () => ({ current: () => true }), bots: async () => ({ bots }),
     friends: async () => ({ friends: [
@@ -293,10 +293,17 @@ it('lets Launch users choose current friends without granting all bots or former
   expect(screen.getByLabelText('mcp.write').props.value).toBe(false)
   await fireEvent(screen.getByLabelText('mcp.write'), 'valueChange', true)
   expect(screen.getByText('mcp.files')).toBeTruthy()
+  expect(screen.getByLabelText('mcp.withdraw').props.value).toBe(false)
+  await fireEvent(screen.getByLabelText('mcp.withdraw'), 'valueChange', true)
+  await fireEvent(screen.getByLabelText('mcp.write'), 'valueChange', false)
+  expect(screen.queryByLabelText('mcp.withdraw')).toBeNull()
+  await fireEvent(screen.getByLabelText('mcp.write'), 'valueChange', true)
+  expect(screen.getByLabelText('mcp.withdraw').props.value).toBe(false)
+  await fireEvent(screen.getByLabelText('mcp.withdraw'), 'valueChange', true)
   await fireEvent.press(screen.getByText('mcp.create'))
   await screen.findByText('mcp.copySetup')
   expect(agentAccess).toHaveBeenLastCalledWith({
-    action: 'addAgent', pair: true, label: 'MCP', write: true, chats: ['direct:abcd'],
+    action: 'addAgent', pair: true, label: 'MCP', write: true, withdraw: true, chats: ['direct:abcd'],
   })
 })
 

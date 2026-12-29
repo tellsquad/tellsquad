@@ -77,6 +77,7 @@ export function openInbox(
     CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY,owner TEXT REFERENCES people,title TEXT,kind TEXT,invite TEXT UNIQUE,expires INTEGER,bot TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS members(person TEXT REFERENCES people,room TEXT REFERENCES rooms,PRIMARY KEY(person,room));
     CREATE INDEX IF NOT EXISTS members_room ON members(room);
+    CREATE TABLE IF NOT EXISTS withdrawn_seq(room TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE, seq INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS messages(seq INTEGER,room TEXT REFERENCES rooms,sender TEXT,body TEXT,at INTEGER, PRIMARY KEY(room,seq));
     CREATE TABLE IF NOT EXISTS blocks(person TEXT REFERENCES people,blocked TEXT REFERENCES people,at INTEGER,PRIMARY KEY(person,blocked));
     CREATE INDEX IF NOT EXISTS blocks_blocked ON blocks(blocked);
@@ -114,6 +115,7 @@ export function openInbox(
   const blockedEither = (a: string, b: string) =>
     !!db.prepare('SELECT 1 FROM blocks WHERE (person=? AND blocked=?) OR (person=? AND blocked=?)').get(a, b, b, a)
   // A direct chat becomes read-only for both members once either blocked the other.
+  const isDirect = (id: string) => !!db.prepare("SELECT 1 FROM rooms WHERE id=? AND kind='direct'").get(id)
   const directBlocked = (room: string) =>
     !!db
       .prepare(
@@ -297,7 +299,8 @@ export function openInbox(
           if (!files || data.files !== true || data.write !== true || data.allBots !== undefined ||
               !Array.isArray(targets) || !targets.some((id) => rooms.includes(id) && files.direct(id))) return deny()
         }
-        const dataOut = agents.manage(user, digest, data, rooms, Number(session.until))
+        const dataOut = agents.manage(user, digest, data, rooms, Number(session.until), rooms,
+          data.withdraw === true ? rooms.filter(isDirect) : [])
         if (files && dataOut) {
           if (typeof dataOut.id === 'string' && data.files === true) files.grant(dataOut.id)
           if (dataOut.agents) return reply({
@@ -580,8 +583,10 @@ export function openInbox(
     )
       return false
     db.prepare(
-      'INSERT INTO messages(room,sender,body,at,seq) SELECT ?,?,?,?,coalesce(max(seq),0)+1 FROM messages WHERE room=?',
-    ).run(room, user, body, Date.now(), room)
+      // Never recycle a withdrawn ID, even if the room is now empty.
+      `INSERT INTO messages(room,sender,body,at,seq) SELECT ?,?,?,?,
+       max(coalesce(max(seq),0),coalesce((SELECT seq FROM withdrawn_seq WHERE room=?),0))+1 FROM messages WHERE room=?`,
+    ).run(room, user, body, Date.now(), room, room)
     db.prepare(
       'DELETE FROM messages WHERE room=? AND seq <= (SELECT seq FROM messages WHERE room=? ORDER BY seq DESC LIMIT 1 OFFSET 2000)',
     ).run(room, room)
@@ -692,6 +697,21 @@ export function openInbox(
                   .all(g.owner, 'me', 'bot', 'bot', 'member', chat, n)
                   .reverse()
               }),
+            withdraw: g.withdraw && !g.allBots ? async (chat, messageId) =>
+              transaction(() => {
+                check(chat)
+                const active = current()
+                const seq = Number(messageId)
+                if (!active?.withdraw || active.allBots || !agentTools.canSendTo(active, chat) ||
+                    !isDirect(chat) || directBlocked(chat) || !Number.isSafeInteger(seq) ||
+                    seq <= 0 || String(seq) !== messageId) throw Error('Unavailable')
+                // The attachment, if any, is removed by its cascading foreign key.
+                const gone = db.prepare('DELETE FROM messages WHERE room=? AND seq=? AND sender=?').run(chat, seq, owner)
+                if (!gone.changes) throw Error('Unavailable')
+                db.prepare(`INSERT INTO withdrawn_seq(room,seq) VALUES(?,?)
+                  ON CONFLICT(room) DO UPDATE SET seq=max(seq,excluded.seq)`).run(chat, seq)
+                return { withdrawn: true, messageId }
+              }) : undefined,
             sendFile: enabled ? async (chat, file) =>
               transaction(() => {
                 check(chat)

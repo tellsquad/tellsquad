@@ -6,6 +6,7 @@ export type Permission = {
   chats: string[]
   write: boolean
   files?: true
+  withdraw?: true
   sendChats?: string[]
   allBots?: true
 }
@@ -53,6 +54,7 @@ export function validateAgentResponse(action: string, v: any) {
             a.sendChats.every((id) => a.chats.includes(id)))) &&
         a.chats.every((k) => typeof k === 'string' && k.length <= 160) &&
         typeof a.write === 'boolean' &&
+        (a.withdraw === undefined || (a.withdraw === true && !a.allBots && a.write)) &&
         (a.files === undefined || (a.files === true && !a.allBots && a.write)) &&
         Number.isSafeInteger(a.expires),
     )

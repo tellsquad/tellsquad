@@ -28,6 +28,7 @@ export const pt: Messages = {
   'mcp.readHint': "O agente pode ler as mensagens recentes destas conversas por até 30 dias. Desconecte-o aqui para encerrar o acesso antes.",
   'mcp.files': "Enviar arquivos nas conversas diretas selecionadas (até 10 MB)",
   'mcp.filesPending': "As duas pessoas precisam entrar na conversa privada antes do envio de arquivos.",
+  'mcp.withdraw': "Permitir a exclusão permanente para ambas as pessoas das minhas mensagens e arquivos passados e futuros nas conversas diretas selecionadas",
   'mcp.write': "Permitir o envio em meu nome",
   'mcp.risk': "Bots podem executar ações e gastar créditos. Autorize apenas agentes confiáveis.",
   'mcp.create': "Criar conexão",

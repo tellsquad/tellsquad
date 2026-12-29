@@ -35,6 +35,8 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
   const [bulkScope, setBulkScope] = useState(false)
   const [botScope, setBotScope] = useState(false)
   const [supportsFiles, setSupportsFiles] = useState(false)
+  const [supportsWithdraw, setSupportsWithdraw] = useState(false)
+  const [allowWithdraw, setAllowWithdraw] = useState(false)
   const [allowFiles, setAllowFiles] = useState(false)
   const [custom, setCustom] = useState(false)
   const allBots = botScope && !custom
@@ -69,6 +71,7 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
   const hasDirect = !allBots && direct.some((c) => launch || c.fileReady)
   const mixed = sendChats.length !== selected.length
   const canWrite = allBots || (sendChats.length > 0 && (!mixed || bulkScope))
+  const canWithdraw = supportsWithdraw && write && canWrite && !allBots && direct.length > 0
   const writeLabel = t(allBots ? 'mcp.manage' : 'mcp.write')
   const sendHint = !selected.length
     ? t('mcp.pickFirst')
@@ -81,6 +84,7 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
     setSelected(ids)
     setSendAsMe(false)
     setAllowFiles(false)
+    setAllowWithdraw(false)
   }
 
   async function launchChoices(): Promise<Choice[]> {
@@ -108,7 +112,7 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
       : await request(source.session, data.action, data)
     if (!validateAgentResponse(data.action, result) || (bound && !bound.current()))
       throw Error('Invalid response')
-    return result as AgentSetup & { scopeVersion?: number; supportsFiles?: boolean; fileChats?: string[]; agents: Agent[] }
+    return result as AgentSetup & { scopeVersion?: number; supportsFiles?: boolean; supportsWithdraw?: boolean; fileChats?: string[]; agents: Agent[] }
   }
   useEffect(() => {
     let live = true
@@ -122,6 +126,7 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
         : source.rooms.map((r) => ({ id: r.id, title: r.title, kind: r.kind, send: true,
             fileReady: Array.isArray(list.fileChats) && list.fileChats.includes(r.id) }))
       if (live) {
+        setSupportsWithdraw(list.supportsWithdraw === true)
         setSupportsFiles(!launch && list.supportsFiles === true)
         setBotScope(scoped)
         setBulkScope(scoped || list.scopeVersion === 2)
@@ -315,6 +320,7 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
                             </Text>
                             {(a.files || (launch && a.write && (a.sendChats ?? a.chats).some((id) => id.startsWith('direct:')))) &&
                               <Text style={note}>{t('mcp.files')}</Text>}
+                            {a.withdraw && <Text style={note}>{t('mcp.withdraw')}</Text>}
                             <Text style={[note, { color: p.primary }]}>
                               {a.allBots ? t('mcp.allBots') : t('tabs.chats') + ' · ' + a.chats.length}{' '}
                               <Ionicons name={expanded === a.id ? 'chevron-up' : 'chevron-down'} size={14} />
@@ -534,6 +540,7 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
                   onValueChange={allBots ? setManageBots : (enabled) => {
                     setSendAsMe(enabled)
                     setAllowFiles(false)
+                    setAllowWithdraw(false)
                   }}
                   disabled={!canWrite || busy}
                 />
@@ -551,6 +558,13 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
                     onValueChange={setAllowFiles} disabled={busy} />}
                 </View>
               )}
+              {canWithdraw && (
+                <View style={s.row}>
+                  <Text style={[note, { flex: 1, color: p.danger }]}>{t('mcp.withdraw')}</Text>
+                  <Switch accessibilityLabel={t('mcp.withdraw')} value={allowWithdraw}
+                    onValueChange={setAllowWithdraw} disabled={busy} />
+                </View>
+              )}
               {write && <Text style={[s.note, { color: p.danger }]}>{t('mcp.risk')}</Text>}
               {button(
                 t('mcp.create'),
@@ -563,6 +577,7 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
                       ...(allBots ? { allBots: true as const, scopeVersion: 3 as const } : {}),
                       label: name.trim() || 'MCP',
                       write: write && canWrite,
+                      ...(canWithdraw && allowWithdraw ? { withdraw: true as const } : {}),
                       ...(supportsFiles && hasDirect && write && canWrite && allowFiles ? { files: true as const } : {}),
                       ...(write && canWrite && mixed ? { sendChats } : {}),
                     })

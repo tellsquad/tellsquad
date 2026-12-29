@@ -28,6 +28,7 @@ export const zhHans: Messages = {
   'mcp.readHint': "智能体可以读取所选聊天的近期消息，最长 30 天。你可以在此断开连接，提前撤销授权。",
   'mcp.files': "向选中的私聊发送文件（最大 10 MB）",
   'mcp.filesPending': "双方都加入私聊后才能发送文件。",
+  'mcp.withdraw': "允许在所选私聊中为双方永久撤回我过去和今后发送的消息和文件",
   'mcp.write': "允许以我的身份发送消息",
   'mcp.risk': "机器人可能执行操作并消耗额度。请仅授权可信的智能体。",
   'mcp.create': "创建连接",
