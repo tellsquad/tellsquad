@@ -18,6 +18,10 @@ Cloud and self-hosted accounts support direct text chats, groups and bot message
 - Per-bot push rules (always, urgent only, never) and quiet hours
 - Any bot can send alerts through a small HTTP API (see below)
 
+## Run Codex on your computer from your phone
+
+[Install the Tellsquad Codex Bridge](server/codex-bridge/README.md) on macOS, Linux or Windows with WSL. Choose a project, connect a private bot in Tellsquad Cloud or on your own server, then send a task with a one-use code. Continue the conversation from your phone while the computer is awake. Read-only by default. Project edits, shell networking and Git sync each need local opt-in.
+
 ## Connect Claude Code, Codex or another MCP client
 
 Open **Connect an agent (MCP)** in Chats for Cloud or a self-hosted account, or in Settings for OpenClaw Launch. Use a separate connection for each agent.
