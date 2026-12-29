@@ -26,6 +26,8 @@ export const fr: Messages = {
   'mcp.hidden': "{n} sélections masquées · Tout afficher",
   'mcp.choose': "Choisissez les discussions et les bots",
   'mcp.readHint': "L’agent peut lire les messages récents de ces discussions pendant 30 jours maximum. Déconnectez-le ici pour retirer son accès plus tôt.",
+  'mcp.files': "Envoyer des fichiers dans les discussions privées sélectionnées (10 Mo max.)",
+  'mcp.filesPending': "Les deux personnes doivent rejoindre la discussion privée avant tout envoi de fichier.",
   'mcp.write': "Autoriser l’envoi en mon nom",
   'mcp.risk': "Les bots peuvent agir et dépenser des crédits. N’autorisez que des agents de confiance.",
   'mcp.create': "Créer la connexion",

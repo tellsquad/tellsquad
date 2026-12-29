@@ -19,6 +19,12 @@ export function canSendTo(grant: Grant, id: string) {
   return grant.write && inScope(grant, id) && (!grant.sendChats || grant.sendChats.includes(id))
 }
 export type Target = { id: string; title: string; kind: string; canSend: boolean }
+export type FileInput = {
+  filename: string
+  contentBase64: string
+  mimeType?: string
+  caption?: string
+}
 export type BotManagement = {
   create: (name: string) => Promise<Target>
   rename: (chat: string, name: string) => Promise<unknown>
@@ -30,6 +36,7 @@ export type ChatAccess = {
   list: () => Promise<Target[]>
   read: (chat: string, limit: number) => Promise<unknown>
   send: (chat: string, text: string) => Promise<unknown>
+  sendFile?: (chat: string, file: FileInput) => Promise<unknown>
 }
 
 const digest = (s: string) => createHash('sha256').update(s).digest('hex')
@@ -378,6 +385,27 @@ const subBotTool = tool(
   ['parent', 'name'],
   true,
 )
+const sendFileTool = tool(
+  'send_file',
+  'Send a file attachment (base64, up to 10 MB) as the owner to an approved direct chat. Only send when requested.',
+  {
+    chat,
+    filename: { type: 'string', minLength: 1, maxLength: 256 },
+    contentBase64: { type: 'string', minLength: 1 },
+    mimeType: { type: 'string', maxLength: 128 },
+    caption: { type: 'string', maxLength: 3000 },
+  },
+  ['chat', 'filename', 'contentBase64'],
+  true,
+)
+const SAFE_FILE_ERRORS = new Set([
+  'Attachment storage is full.',
+  'File must be under 10 MB.',
+  'File is empty or invalid base64.',
+  'Credential files cannot be sent.',
+  'File sending is only supported for approved direct chats.',
+  'You are no longer friends with this recipient.',
+])
 
 export async function mcp(
   req: Request,
@@ -432,6 +460,7 @@ export async function mcp(
   const bots = grant.allBots && grant.write ? access.bots : undefined
   if (method === 'tools/list') {
     const available = tools.slice(0, grant.write ? 3 : 2)
+    if (grant.write && access.sendFile) available.push(sendFileTool)
     if (bots) available.push(...botTools)
     if (bots?.addSubBot) available.push(subBotTool)
     return result({ tools: available })
@@ -489,10 +518,46 @@ export async function mcp(
       !text.includes('\0')
     )
       return output(await (params.name === 'post_alert' && bots ? bots.post : access.send)(chat, text.trim()))
+    if (
+      params.name === 'send_file' &&
+      access.sendFile &&
+      canSendTo(grant, chat) &&
+      Object.keys(args).every((k) =>
+        k === 'chat' || k === 'filename' || k === 'contentBase64' || k === 'mimeType' || k === 'caption',
+      )
+    ) {
+      const { filename, contentBase64, mimeType, caption } = args
+      const rawFilename = typeof filename === 'string' ? filename : ''
+      const cleanName = rawFilename.trim()
+      if (
+        !cleanName ||
+        cleanName === '.' ||
+        cleanName === '..' ||
+        cleanName.length > 256 ||
+        /[\u0000-\u001f\u007f/\\]/.test(rawFilename) ||
+        typeof contentBase64 !== 'string' ||
+        !contentBase64.trim() ||
+        contentBase64.length > 14_500_000 ||
+        (mimeType !== undefined && (typeof mimeType !== 'string' || mimeType.length > 128 || /[\0\r\n]/.test(mimeType))) ||
+        (caption !== undefined && (typeof caption !== 'string' || caption.length > 3000 || caption.includes('\0')))
+      )
+        return invalid()
+      return output(
+        await access.sendFile(chat, {
+          filename: cleanName,
+          contentBase64,
+          ...(mimeType !== undefined ? { mimeType: mimeType.trim() } : {}),
+          ...(caption !== undefined ? { caption: caption.trim() } : {}),
+        }),
+      )
+    }
     return invalid()
-  } catch {
+  } catch (err) {
+    if (params.name === 'send_file' && err instanceof Error && SAFE_FILE_ERRORS.has(err.message)) {
+      return error(err.message)
+    }
     return error(
-      params.name === 'send_message'
+      params.name === 'send_message' || params.name === 'send_file'
         ? 'Send could not be confirmed. Check the chat before retrying.'
         : bots && [...botTools, subBotTool].some((t) => t.name === params.name)
           ? 'Bot action could not be confirmed. Check your bots before retrying.'

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { fileStore } from './files.ts'
 import * as agentTools from './mcp.ts'
 import { openInbox, path, hash } from './core.ts'
 import { login, providers } from './social.ts'
@@ -171,18 +172,7 @@ test('MCP is limited to the chosen chats, permissions, membership and session', 
   const bot = await call('create', { kind: 'bot', title: 'Builds' }, a)
   const hidden = await call('create', { kind: 'direct', title: 'Private' }, a)
   const group = await call('create', { kind: 'group', title: 'Shared' }, b)
-  const rpc = async (key, method, params = {}, status = 200, headers = {}, id = 1) => {
-    const res = await app.handleMcp(
-      new Request(url + '/mcp', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + key, ...headers },
-        body: JSON.stringify({ jsonrpc: '2.0', ...(id ? { id } : {}), method, params }),
-      }),
-      '127.0.0.1',
-    )
-    assert.equal(res.status, status, method)
-    return status === 200 ? res.json() : null
-  }
+  const rpc = rpcFor(app)
   const use = async (key, name, args = {}) => await rpc(key, 'tools/call', { name, arguments: args })
   const value = async (...args) => JSON.parse((await use(...args)).result.content[0].text)
   const proposal = { label: 'Claude Code', write: false, chats: [bot.room] }
@@ -433,4 +423,113 @@ test('bot scope survives pairing and remains revocable on earlier clients', asyn
   }
   await call('revokeAgent', { id: older.agents[0].id }, owner)
   assert.equal(app.agents.lookup(access_token), null)
+})
+
+function rpcFor(app) {
+  return async (key, method, params = {}, status = 200, headers = {}, id = 1) => {
+    const res = await app.handleMcp(
+      new Request(url + '/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + key, ...headers },
+        body: JSON.stringify({ jsonrpc: '2.0', ...(id ? { id } : {}), method, params }),
+      }),
+      '127.0.0.1',
+    )
+    assert.equal(res.status, status, method)
+    return status === 200 ? res.json() : null
+  }
+}
+
+test('standalone file sending requires operator consent and a writable direct grant', async (t) => {
+  const { user, call } = fixture(t)
+  const a = await user('a@example.org')
+  const { room } = await call('create', { kind: 'direct', title: 'Pair' }, a)
+  assert.equal((await call('agents', {}, a)).supportsFiles, undefined)
+  await call('addAgent', { label: 'Agent', chats: [room], write: true, files: true }, a, 400)
+})
+
+test('agent attachments are private, scoped, revocable and bounded', async (t) => {
+  let db
+  const { user, call, app } = fixture(t, { fileStore: (handle) => {
+    db = handle
+    return fileStore(handle)
+  } })
+  const a = await user('a@example.org'), b = await user('b@example.org'), c = await user('c@example.org')
+  const { room } = await call('create', { kind: 'direct', title: 'Pair' }, a)
+  const group = await call('create', { kind: 'group', title: 'Shared' }, a)
+  const other = await call('create', { kind: 'direct', title: 'Other' }, a)
+  await call('join', await call('invite', other, a), c)
+  const grant = { label: 'Agent', write: true, chats: [room, group.room, other.room], sendChats: [room, group.room] }
+  assert.deepEqual((await call('agents', {}, a)).fileChats, [other.room])
+  await call('addAgent', { ...grant, files: true }, a, 400)
+  await call('join', await call('invite', { room }, a), b)
+  const rpc = rpcFor(app)
+  const tools = async (key) => (await rpc(key, 'tools/list')).result.tools.map((t) => t.name)
+  const contentBase64 = Buffer.alloc(32768, 173).toString('base64')
+  const args = { chat: room, filename: 'sample.bin', contentBase64, caption: 'Sample' }
+  const send = (key, patch = {}, status = 200) =>
+    rpc(key, 'tools/call', { name: 'send_file', arguments: { ...args, ...patch } }, status)
+  for (const data of [grant, { label: 'Reader', chats: [room], write: false },
+    { label: 'Bots', chats: [], allBots: true, scopeVersion: 3, write: true }]) {
+    const { key } = await call('addAgent', data, a)
+    assert.ok(!(await tools(key)).includes('send_file'))
+    assert.ok((await send(key, { contentBase64: 'QQ==' })).error)
+    await send(key, {}, 400)
+  }
+  const { key, id } = await call('addAgent', { ...grant, files: true }, a)
+  const list = await call('agents', { scopeVersion: 3 }, a)
+  assert.equal(list.supportsFiles, true)
+  assert.ok(list.fileChats.includes(room))
+  assert.deepEqual(list.agents.filter((x) => x.files).map((x) => x.id), [id])
+  assert.ok((await tools(key)).includes('send_file'))
+  for (const patch of [{ chat: other.room }, { chat: group.room }, { filename: '../bad' }, { filename: '.env' },
+    { contentBase64: 'a?' }, { contentBase64: Buffer.alloc(10 * 1024 * 1024 + 1).toString('base64') }]) {
+    const res = await send(key, patch)
+    assert.ok(res.error || res.result.isError)
+  }
+  assert.equal((await call('read', { room }, b)).messages.length, 0)
+  const result = await send(key)
+  assert.equal(JSON.parse(result.result.content[0].text).sent, true)
+  const [message] = (await call('read', { room }, b)).messages
+  assert.equal(message.body, args.caption)
+  assert.deepEqual(message.file, { name: args.filename, size: 32768 })
+  const target = { room, seq: message.seq }
+  assert.deepEqual(await call('download', target, b), { contentBase64 })
+  await call('download', target, c, 404)
+  await call('download', { ...target, room: other.room }, a, 404)
+  db.prepare('UPDATE attachments SET expires=?').run(Date.now() - 1)
+  await call('download', target, b, 404)
+  assert.equal((await call('read', { room }, b)).messages[0].file, undefined)
+  fileStore(db).sweep(Date.now())
+  assert.equal(db.prepare('SELECT count(*) AS n FROM attachments').get().n, 0)
+  assert.ok((await send(key)).result)
+  await call('block', { person: message.sender }, b)
+  assert.ok((await send(key)).result.isError)
+  await call('leave', { room }, b)
+  await call('download', { room, seq: 2 }, b, 404)
+  assert.ok(!(await tools(key)).includes('send_file'))
+  await call('revokeAgent', { id }, a)
+  await send(key, {}, 401)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM agent_file_scope').get().n, 0)
+  await call('leave', { room }, a)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM attachments').get().n, 0)
+})
+
+test('leaving the only writable direct chat keeps the remaining grant visible and revocable', async (t) => {
+  const { user, call } = fixture(t, { fileStore })
+  const a = await user('a@example.org'), b = await user('b@example.org')
+  const pair = await call('create', { title: 'Pair', kind: 'direct' }, a)
+  await call('join', await call('invite', pair, a), b)
+  const group = await call('create', { title: 'Group', kind: 'group' }, a)
+  const { id } = await call('addAgent', {
+    label: 'Assistant', chats: [pair.room, group.room], write: true, sendChats: [pair.room], files: true,
+  }, a)
+  await call('leave', pair, a)
+  const { agents } = await call('agents', { scopeVersion: 3 }, a)
+  assert.equal(agents[0].id, id)
+  assert.equal(agents[0].write, false)
+  assert.equal(agents[0].files, undefined)
+  assert.deepEqual(agents[0].chats, [group.room])
+  await call('revokeAgent', { id }, a)
+  assert.deepEqual((await call('agents', {}, a)).agents, [])
 })

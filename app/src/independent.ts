@@ -13,7 +13,7 @@ export type Room = {
   preview?: string
   inviteOpen: 0 | 1
 }
-export type Message = { seq: number; sender: string; body: string; at: number }
+export type Message = { seq: number; sender: string; body: string; at: number; file?: { name: string; size: number } }
 export type Listing = { user: string; rooms: Room[]; termsVersion?: string | null }
 /** `members` and `canSend`: servers with moderation (info.moderation). */
 export type Reading = { messages: Message[]; inviteOpen: boolean; inviteActive?: boolean; members?: string[]; canSend?: boolean }
@@ -85,14 +85,15 @@ export async function request(
       body: JSON.stringify({ ...data, action }),
     })
     if (!res.ok) throw new Failure(res.status)
+    const maxResponse = action === 'download' ? 14 * 1024 * 1024 : 1100000
     if (
       res.redirected ||
       (res.url && res.url !== target.origin + endpoint) ||
-      Number(res.headers.get('content-length')) > 1100000
+      Number(res.headers.get('content-length')) > maxResponse
     )
       throw new Failure(502)
     const text = await res.text()
-    if (text.length > 1100000) throw new Failure(502)
+    if (text.length > maxResponse) throw new Failure(502)
     const v = JSON.parse(text)
     if (['agents', 'revokeAgent', 'addAgent'].includes(action)) return v // Validated in AgentConnections for both account types.
     const valid =
@@ -131,8 +132,14 @@ export async function request(
                 (human(m.sender) || m.sender === 'bot') &&
                 typeof m.body === 'string' &&
                 m.body.length <= 3000 &&
+                (m.file === undefined || (m.file && typeof m.file.name === 'string' &&
+                  m.file.name.length > 0 && m.file.name.length <= 256 &&
+                  !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(m.file.name) &&
+                  Number.isSafeInteger(m.file.size) && m.file.size > 0 && m.file.size <= 10 * 1024 * 1024)) &&
                 Number.isSafeInteger(m.at),
             ),
+          download: () => typeof v.contentBase64 === 'string' && v.contentBase64.length <= 13981016 &&
+            v.contentBase64.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(v.contentBase64),
           invite: () => opaque(v.invite),
           create: () => opaque(v.room) && (data.kind === 'bot' ? validKey(v.key) : v.key === undefined),
           rotate: () => validKey(v.key),

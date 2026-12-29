@@ -32,6 +32,8 @@ export const en = {
   'mcp.hidden': "{n} selected outside this filter · Show all",
   'mcp.choose': "Choose chats and bots",
   'mcp.readHint': "The agent can read recent messages in selected chats for up to 30 days. Disconnect it here to end access sooner.",
+  'mcp.files': "Send files to selected direct chats (up to 10 MB)",
+  'mcp.filesPending': "Both people must join a direct chat before files can be sent.",
   'mcp.write': "Allow sending as me",
   'mcp.risk': "Bots may take actions and spend credits. Only allow agents you trust.",
   'mcp.create': "Create connection",

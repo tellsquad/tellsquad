@@ -26,6 +26,8 @@ export const es: Messages = {
   'mcp.hidden': "{n} seleccionados fuera del filtro · Mostrar todo",
   'mcp.choose': "Elige chats y bots",
   'mcp.readHint': "El agente puede leer los mensajes recientes de estos chats hasta 30 días. Desconéctalo aquí para retirar el acceso antes.",
+  'mcp.files': "Enviar archivos a los chats directos elegidos (hasta 10 MB)",
+  'mcp.filesPending': "Ambas personas deben unirse al chat privado para poder enviar archivos.",
   'mcp.write': "Permitir enviar en mi nombre",
   'mcp.risk': "Los bots pueden realizar acciones y gastar créditos. Autoriza solo a agentes de confianza.",
   'mcp.create': "Crear conexión",

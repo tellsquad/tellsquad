@@ -1,3 +1,4 @@
+import { downloadAttachment, downloadName } from '../src/independentFile'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { Access } from '../src/IndependentInbox'
@@ -272,4 +273,27 @@ test('an unblock the server made shows at once, even when the list asked for aft
   expect(await screen.findByText('error.server')).toBeTruthy()
   expect(fetcher.mock.calls.some(([, o]) => JSON.parse(String(o.body)).action === 'unblock')).toBe(true)
   expect(screen.queryByText(bob)).toBeNull()
+})
+
+it('checks attachment metadata and drops downloads after the session changes', async () => {
+  expect(downloadName('../start.command')).toMatch(/^[^/]+\.bin$/)
+  expect(downloadName('Notes.pdf')).toBe('Notes.pdf')
+  const a = account(host, token)
+  const msg = { seq: 2, sender: '0123456789abcdef', body: 'Test', at: 1, file: { name: 'note.txt', size: 2 } }
+  const reply = (data: unknown) => ({
+    ok: true, headers: { get: () => null }, text: async () => JSON.stringify(data),
+  } as unknown as Response)
+  const fetch = jest.fn()
+    .mockResolvedValueOnce(reply({ inviteOpen: false, messages: [msg] }))
+    .mockResolvedValueOnce(reply({ inviteOpen: false, messages: [{ ...msg, file: { name: 'x', size: -1 } }] }))
+    .mockResolvedValueOnce(reply({ contentBase64: 'T0s=' }))
+    .mockResolvedValueOnce(reply({ contentBase64: 'invalid!' }))
+  global.fetch = fetch
+  expect((await request(a, 'read', { room: 'example' })).messages).toEqual([msg])
+  await expect(request(a, 'read', { room: 'example' })).rejects.toMatchObject({ status: 502 })
+  const current = jest.fn().mockReturnValueOnce(true).mockReturnValue(false)
+  await downloadAttachment(a, 'example', msg, current)
+  expect(current).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({ action: 'download', room: 'example', seq: 2 })
+  await expect(request(a, 'download')).rejects.toMatchObject({ status: 502 })
 })

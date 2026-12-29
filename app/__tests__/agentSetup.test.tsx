@@ -275,3 +275,61 @@ it('keeps Cloud management and custom chat consent separate', async () => {
     fetchSpy.mockRestore()
   }
 })
+
+it('lets Launch users choose current friends without granting all bots or former contacts', async () => {
+  const agentAccess = jest.fn().mockResolvedValueOnce({ agents: [], scopeVersion: 3 }).mockResolvedValueOnce({ key, id, expires })
+  const api = {
+    agentAccess, session: () => ({ current: () => true }), bots: async () => ({ bots }),
+    friends: async () => ({ friends: [
+      { name: 'Teammate', handle: 'member', groupId: 'ABCD' },
+      { name: 'Former', handle: 'former', groupId: '1234', former: true },
+      { name: 'Pending', handle: 'pending', groupId: null },
+    ] }),
+  } as unknown as Api
+  await render(<AgentConnections source={{ api }} close={jest.fn()} />)
+  await fireEvent.press(await screen.findByText('mcp.choose'))
+  expect(screen.queryByText(/Former|Pending/)).toBeNull()
+  await fireEvent.press(await screen.findByText('Teammate (@member)'))
+  expect(screen.getByLabelText('mcp.write').props.value).toBe(false)
+  await fireEvent(screen.getByLabelText('mcp.write'), 'valueChange', true)
+  expect(screen.getByText('mcp.files')).toBeTruthy()
+  await fireEvent.press(screen.getByText('mcp.create'))
+  await screen.findByText('mcp.copySetup')
+  expect(agentAccess).toHaveBeenLastCalledWith({
+    action: 'addAgent', pair: true, label: 'MCP', write: true, chats: ['direct:abcd'],
+  })
+})
+
+it('requires separate file consent on supporting independent servers and resets it on selection changes', async () => {
+  const session = { origin: 'https://chat.example.org', token: 'ts1_' + 'x'.repeat(43) }
+  const rooms = [
+    { id, title: 'Friend', kind: 'direct' as const, owner: 'me', inviteOpen: 0 as const },
+    { id: 'other', title: 'Pending', kind: 'direct' as const, owner: 'me', inviteOpen: 1 as const },
+  ]
+  const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_, options) => ({
+    ok: true, headers: { get: () => null },
+    text: async () => JSON.stringify(JSON.parse(String(options?.body)).action === 'agents'
+      ? { agents: [], scopeVersion: 3, supportsFiles: true, fileChats: [id] } : { key, id, expires }),
+  } as unknown as Response))
+  try {
+    await render(<AgentConnections source={{ session, rooms }} close={jest.fn()} />)
+    await fireEvent.press(await screen.findByText('mcp.choose'))
+    await fireEvent.press(screen.getByText('Pending'))
+    await fireEvent(screen.getByLabelText('mcp.write'), 'valueChange', true)
+    expect(screen.queryByLabelText('mcp.files')).toBeNull()
+    expect(screen.getByText('mcp.filesPending')).toBeTruthy()
+    await fireEvent.press(screen.getByText('Pending'))
+    for (let i = 0; i < 2; i++) {
+      await fireEvent.press(screen.getByText('Friend'))
+      await fireEvent(screen.getByLabelText('mcp.write'), 'valueChange', true)
+      expect(screen.getByLabelText('mcp.files').props.value).toBe(false)
+      await fireEvent(screen.getByLabelText('mcp.files'), 'valueChange', true)
+      if (i === 0) await fireEvent.press(screen.getByText('Friend'))
+    }
+    await fireEvent.press(screen.getByText('mcp.create'))
+    await screen.findByText('mcp.copySetup')
+    expect(JSON.parse(String(fetchSpy.mock.calls[1][1]?.body))).toMatchObject({ write: true, files: true, chats: [id] })
+  } finally {
+    fetchSpy.mockRestore()
+  }
+})

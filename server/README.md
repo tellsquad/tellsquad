@@ -1,6 +1,6 @@
 # Tellsquad server
 
-This small, single-host server supports email sign-in, text chats, private groups and bot messages. It needs no OpenClaw Launch credentials or database. Users and rooms belong to one server. There is no federation, end-to-end encryption, file transfer, background push or hosted agent execution. The operator has access to addresses and messages.
+This small, single-host server supports email sign-in, text chats, private groups and bot messages. It needs no OpenClaw Launch credentials or database. Users and rooms belong to one server. There is no federation, end-to-end encryption, background push or hosted agent execution. The operator has access to addresses, messages and any [optional MCP attachments](#optional-direct-chat-attachments).
 
 ## Run locally behind an HTTPS proxy
 
@@ -16,6 +16,7 @@ Run the service as a dedicated unprivileged user. Create a persistent directory 
 | SMTP_FROM | Sender address authorized by the mail provider |
 | PORT | Optional loopback port, defaults to 8787 |
 | TELLSQUAD_TERMS_URL | Optional public terms page shown in the app |
+| TELLSQUAD_MCP_FILES | Set to `1` to allow separately approved direct chat attachments. Off by default. |
 | TELLSQUAD_PRIVACY_URL | Optional public privacy page shown in the app |
 
 Start with `npm start`. Forward the API, MCP, discovery and sign-in paths over HTTPS. Preserve query parameters and the Authorization header. Overwrite X-Real-IP with the actual client address. For example, inside an nginx HTTPS server block directly facing clients:
@@ -89,6 +90,7 @@ From Chats, choose **Connect an agent (MCP)**. Each connection has its own priva
 | `list_chats` | Returns the approved chat IDs, names, types and whether the agent can send. |
 | `read_messages` | Takes a `chat` ID and an optional `limit` from 1 to 50. Returns the latest text messages in chronological order, 10 by default. |
 | `send_message` | Available only with sending enabled. Takes a `chat` ID and `text` of up to 3,000 UTF-16 code units. Sends as the user. Read the chat later for a bot reply. |
+| `send_file` | Requires [file access](#optional-direct-chat-attachments). Takes a direct `chat` ID, `filename`, standard padded `contentBase64` and optional `caption` and `mimeType`. The server ignores the supplied MIME type. |
 | `create_bot` | Creates a notification bot with a `name` and returns its ID. Rotate its key in the app if you need a separate credential. |
 | `rename_bot` | Renames an owned bot using its `chat` ID and a new `name`. |
 | `post_alert` | Posts `text` as the bot identified by `chat`. |
@@ -96,3 +98,13 @@ From Chats, choose **Connect an agent (MCP)**. Each connection has its own priva
 The last three tools require **All my bots** with **Create and manage bots** enabled. Management also enables sending messages as you. New **All my bots** connections start with management on. Turn it off for read-only access. Custom chat selections start read-only. A user can have up to 25 connections. The server stores a hash of each key.
 
 Older connections retain their original permissions. For individual chat connections, select 1 to 100 chats. **Select all** applies to current search results. Sending only covers eligible chats selected at setup. Leaving a chat removes it from all that user's connections. Rejoining requires fresh permission. Access expires with the issuing session or after 30 days, whichever comes first. If a key is lost or exposed, disconnect the agent and create a new connection. Disconnect explicitly before signing out offline.
+
+### Optional direct chat attachments
+
+1. Set `TELLSQUAD_MCP_FILES=1` and restart the standalone server. Allow a 14 MiB request body on `/api/tellsquad/v1/mcp` at the reverse proxy to accommodate base64. For nginx, give that path its own exact-match location with the same headers, upstream and logging rules as above, using `client_max_body_size 14m;`. Keep the 16 KiB limit on other paths. Disable request body logging and protect temporary proxy files.
+2. Use an app built from this version. Start a direct chat and have the other person join. Choose **Connect an agent (MCP)**, then **Choose chats and bots**. Select the conversation, enable sending and explicitly allow files. Create a new connection. Earlier connections keep text-only access.
+3. Check the target with `list_chats` before calling [`send_file`](../README.md#send-a-message-or-attachment-to-a-person). Only approved direct chats with both members present can receive files. Blocking prevents new sends. Each recipient can use **Download** in the app. Only signed-in members can retrieve bytes with the regular chat API (`action` = `download`, `room` and message `seq`). Agents cannot download attachments through MCP.
+
+The server accepts 1 byte to 10 MiB per file. It stores up to 50 MiB per sender and 512 MiB or 10,000 attachments in total in the local SQLite database. Attachments expire after seven days or when the message is removed, whichever comes first. Expired bytes are cleaned up during server activity with file support enabled. Database files and backups can retain old bytes and consume additional space. Disabling the setting hides downloads and stops new uploads. It does not erase stored data or revoke permissions. Disconnect unwanted connections before turning it back on.
+
+Treat downloads as untrusted. No malware scanning or end-to-end encryption is provided. Clients save unfamiliar file types with a `.bin` suffix. Keep agent keys, file contents and bearer tokens out of logs.

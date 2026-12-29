@@ -4,6 +4,7 @@ import { isIP } from 'node:net'
 import { isAbsolute } from 'node:path'
 import nodemailer from 'nodemailer'
 import { openInbox, path } from './core.ts'
+import { fileStore } from './files.ts'
 import * as agentTools from './mcp.ts'
 import { pairing } from './pairing.ts'
 import { login, providers } from './social.ts'
@@ -49,7 +50,7 @@ const inbox = openInbox(
   },
   providers(),
   agentTools,
-  { links },
+  { links, fileStore: process.env.TELLSQUAD_MCP_FILES === '1' ? fileStore : undefined },
 )
 
 createServer({ requestTimeout: 15000 }, async (incoming, out) => {

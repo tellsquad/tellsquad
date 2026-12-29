@@ -26,6 +26,8 @@ export const zhHans: Messages = {
   'mcp.hidden': "筛选结果之外还选了 {n} 个 · 显示全部",
   'mcp.choose': "选择聊天和机器人",
   'mcp.readHint': "智能体可以读取所选聊天的近期消息，最长 30 天。你可以在此断开连接，提前撤销授权。",
+  'mcp.files': "向选中的私聊发送文件（最大 10 MB）",
+  'mcp.filesPending': "双方都加入私聊后才能发送文件。",
   'mcp.write': "允许以我的身份发送消息",
   'mcp.risk': "机器人可能执行操作并消耗额度。请仅授权可信的智能体。",
   'mcp.create': "创建连接",

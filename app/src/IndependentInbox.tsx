@@ -25,6 +25,7 @@ import * as Store from './secureStore'
 import { launchAttempt, saveIndependentSession, endIndependentSession } from './sessionBoundary'
 import { setIndependentAccount } from './share'
 import { t } from './i18n'
+import { downloadAttachment } from './independentFile'
 import { AgentConnections } from './AgentConnections'
 import { usePalette } from './theme'
 import { setUpdateHold } from './updateHold'
@@ -444,7 +445,8 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
   const [reporting, setReporting] = useState<{ room: string; person: string; seq?: number }>()
   const [confirmBlock, setConfirmBlock] = useState<string>()
   // Answers that arrive after a sign-out or a switch belong to the old account: dropped.
-  const alive = useRef({ session, mounted: true })
+  const alive = useRef({ session, room, mounted: true })
+  alive.current.room = room
   alive.current.session = session
   useEffect(() => {
     alive.current.mounted = true
@@ -937,7 +939,7 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
               return (
                 <Pressable
                   key={m.seq}
-                  disabled={!menu}
+                  disabled={!menu && !m.file}
                   onLongPress={menu}
                   {...(menu ? rightClick(menu) : {})}
                   delayLongPress={350}
@@ -955,6 +957,19 @@ function Inbox({ session, exit }: { session: Account; exit: () => Promise<void> 
                   <Text selectable style={{ fontSize: 16, color: mine ? p.onMine : p.text }}>
                     {m.body}
                   </Text>
+                  {m.file && room.kind === 'direct' && (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={busy}
+                      onPress={() => void run(() =>
+                        downloadAttachment(session, room.id, m, () => isCurrent(session) && alive.current.room === room),
+                      )}
+                    >
+                      <Text style={{ color: mine ? p.onMine : p.primary, paddingVertical: 10 }}>
+                        {t('conversation.download')} · {m.file.name} ({Math.ceil(m.file.size / 1024)} KB)
+                      </Text>
+                    </Pressable>
+                  )}
                 </Pressable>
               )
             })}

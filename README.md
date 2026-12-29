@@ -26,7 +26,7 @@ Cloud and self-hosted accounts support direct text chats, groups and bot message
 
 Open **Connect an agent (MCP)** in Chats for Cloud or a self-hosted account, or in Settings for OpenClaw Launch. Use a separate connection for each agent.
 
-1. **All my bots** includes current and future bots you own. You can connect before creating your first bot. Direct chats, groups and coding workspaces are excluded. On Cloud or self-hosted accounts you can also choose specific chats instead.
+1. **All my bots** includes current and future bots you own. You can connect before creating your first bot. Direct chats, groups and coding workspaces are excluded. To connect a person, select **Choose chats and bots** and check the intended direct chat. On Launch, choose a current friend by handle. Custom selections start read-only.
 2. **Create and manage bots** is on by default for **All my bots**. Turn it off for read-only access. Leaving it on lets your agent create notification bots, rename bots, post alerts and send messages as you. On Launch it can also add sub-bots to existing Hermes and OpenClaw instances. Sending can trigger actions and charges. Existing connections keep their original permissions.
 3. Choose **Create connection** and **Copy MCP link**. Add that URL as a Streamable HTTP MCP server in your agent. The link contains no credentials.
 4. Start sign-in from your agent. Check the browser address against the server shown in Tellsquad. Enter the one-time code there within ten minutes, approve access and choose **Return to agent**. Never share the code in chat.
@@ -35,6 +35,23 @@ Open **Connect an agent (MCP)** in Chats for Cloud or a self-hosted account, or 
 For clients without browser sign-in, choose **Use a private key instead** before closing the setup screen. Store the key in your client's secret manager as the Bearer token for the same URL. Never paste it into chat, shell history or shared files. Completing browser sign-in invalidates the manual key. Using the key first cancels browser pairing.
 
 Choose **Disconnect** under **Connected agents** to end access. Connections expire within 30 days and stop working when the original session is revoked.
+
+### Send a message or attachment to a person
+
+In **Choose chats and bots**, select the conversation and turn on **Allow sending as me**. On Launch this includes attachments to selected friends. On a [self-hosted server with attachments enabled](server/README.md#optional-direct-chat-attachments), also turn on **Send files to selected direct chats**. Cloud supports text only. If you already connected an agent using **All my bots**, create a separate connection for the person.
+
+Call `list_chats` and verify the intended recipient, the exact chat ID and `canSend`. Use `send_message` for text. When `send_file` appears in the client's tool list, the client can send a file of up to 10 MiB by passing its bytes as base64. A local path alone will not work. For example, to send a five-byte text file containing “Hello”, supply these tool arguments after replacing the chat ID.
+
+```json
+{
+  "chat": "<id returned by list_chats>",
+  "filename": "hello.txt",
+  "contentBase64": "SGVsbG8=",
+  "mimeType": "text/plain"
+}
+```
+
+Have a trusted client encode the file locally. Do not paste private files into a model prompt. Check the conversation before retrying a timed-out send.
 
 ## Source tree
 

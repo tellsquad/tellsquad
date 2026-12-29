@@ -23,7 +23,7 @@ import { setUpdateHold } from './updateHold'
 import { mcpLink, validateAgentResponse, type AgentSetup, type AgentAction, type Agent } from './agentSetup'
 
 type Source = { api: Api } | { session: Account; rooms: Room[] }
-type Choice = { id: string; title: string; kind: string; send: boolean }
+type Choice = { id: string; title: string; kind: string; send: boolean; fileReady?: boolean }
 
 export function AgentConnections({ source, close }: { source: Source; close: () => void }) {
   const p = usePalette()
@@ -34,6 +34,8 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
   const [manual, setManual] = useState(false)
   const [bulkScope, setBulkScope] = useState(false)
   const [botScope, setBotScope] = useState(false)
+  const [supportsFiles, setSupportsFiles] = useState(false)
+  const [allowFiles, setAllowFiles] = useState(false)
   const [custom, setCustom] = useState(false)
   const allBots = botScope && !custom
   const limit = bulkScope ? 100 : 20
@@ -63,6 +65,8 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
   const hidden = selected.length - (filtered.length - pending.length)
   const overLimit = selected.length + pending.length > limit
   const sendChats = targets.filter((c) => c.send && selected.includes(c.id)).map((c) => c.id)
+  const direct = targets.filter((c) => c.kind === 'direct' && sendChats.includes(c.id))
+  const hasDirect = !allBots && direct.some((c) => launch || c.fileReady)
   const mixed = sendChats.length !== selected.length
   const canWrite = allBots || (sendChats.length > 0 && (!mixed || bulkScope))
   const writeLabel = t(allBots ? 'mcp.manage' : 'mcp.write')
@@ -76,6 +80,25 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
   function select(ids: string[]) {
     setSelected(ids)
     setSendAsMe(false)
+    setAllowFiles(false)
+  }
+
+  async function launchChoices(): Promise<Choice[]> {
+    if (!('api' in source) || !bound?.current()) throw Error('Signed out')
+    const [bots, contacts] = await Promise.all([
+      source.api.bots(),
+      source.api.friends?.().catch(() => null),
+    ])
+    if (!bound.current()) throw Error('Signed out')
+    return [
+      ...bots.bots.filter((b) => b.type !== 'coding_workspace')
+        .map((b) => ({ id: b.key, title: b.name, kind: b.type, send: b.chattable })),
+      ...(contacts?.friends ?? []).flatMap((f) =>
+        !f.former && f.groupId
+          ? [{ id: 'direct:' + f.groupId.toLowerCase(), title: (f.nickname || f.name) + ' (@' + f.handle + ')', kind: 'direct', send: true }]
+          : [],
+      ),
+    ]
   }
 
   async function manage(data: AgentAction) {
@@ -85,7 +108,7 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
       : await request(source.session, data.action, data)
     if (!validateAgentResponse(data.action, result) || (bound && !bound.current()))
       throw Error('Invalid response')
-    return result as AgentSetup & { scopeVersion?: number; agents: Agent[] }
+    return result as AgentSetup & { scopeVersion?: number; supportsFiles?: boolean; fileChats?: string[]; agents: Agent[] }
   }
   useEffect(() => {
     let live = true
@@ -95,16 +118,11 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
       const list = await manage({ action: 'agents', scopeVersion: 2, supportsAllBots: true })
       const scoped = list.scopeVersion === 3
       const choices = launch
-        ? (scoped && list.agents.every((a) => a.allBots) ? [] : (await source.api.bots()).bots)
-            .filter((b) => b.type !== 'coding_workspace')
-            .map((b) => ({
-              id: b.key,
-              title: b.name,
-              kind: b.type,
-              send: b.chattable,
-            }))
-        : source.rooms.map((r) => ({ id: r.id, title: r.title, kind: r.kind, send: true }))
+        ? scoped && list.agents.every((a) => a.allBots) ? [] : await launchChoices()
+        : source.rooms.map((r) => ({ id: r.id, title: r.title, kind: r.kind, send: true,
+            fileReady: Array.isArray(list.fileChats) && list.fileChats.includes(r.id) }))
       if (live) {
+        setSupportsFiles(!launch && list.supportsFiles === true)
         setBotScope(scoped)
         setBulkScope(scoped || list.scopeVersion === 2)
         setAgents(list.agents)
@@ -295,6 +313,8 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
                               {t(a.write ? (a.allBots ? 'mcp.manage' : 'mcp.write') : 'mcp.read')} ·{' '}
                               {t('mcp.until', { date: new Date(a.expires).toLocaleDateString() })}
                             </Text>
+                            {(a.files || (launch && a.write && (a.sendChats ?? a.chats).some((id) => id.startsWith('direct:')))) &&
+                              <Text style={note}>{t('mcp.files')}</Text>}
                             <Text style={[note, { color: p.primary }]}>
                               {a.allBots ? t('mcp.allBots') : t('tabs.chats') + ' · ' + a.chats.length}{' '}
                               <Ionicons name={expanded === a.id ? 'chevron-up' : 'chevron-down'} size={14} />
@@ -341,10 +361,17 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
                       onChangeText={setName}
                     />
                     {botScope &&
-                      !launch &&
                       button(t(allBots ? 'mcp.choose' : 'mcp.allBots'), () => {
-                        select([])
-                        setCustom(!custom)
+                        if (launch && allBots) {
+                          void run(async () => {
+                            setTargets(await launchChoices())
+                            select([])
+                            setCustom(true)
+                          })
+                        } else {
+                          select([])
+                          setCustom(!custom)
+                        }
                       })}
                     {allBots ? (
                       <>
@@ -504,13 +531,26 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
                   accessibilityLabel={writeLabel}
                   accessibilityState={{ disabled: !canWrite || busy, checked: write }}
                   value={write}
-                  onValueChange={allBots ? setManageBots : setSendAsMe}
+                  onValueChange={allBots ? setManageBots : (enabled) => {
+                    setSendAsMe(enabled)
+                    setAllowFiles(false)
+                  }}
                   disabled={!canWrite || busy}
                 />
               </View>
               <Text accessibilityLiveRegion="polite" style={note}>
                 {allBots ? t(launch ? 'mcp.manageLaunch' : 'mcp.manageHint') : sendHint}
               </Text>
+              {write && !allBots && supportsFiles && direct.some((c) => !c.fileReady) && (
+                <Text style={note}>{t('mcp.filesPending')}</Text>
+              )}
+              {write && hasDirect && (launch || supportsFiles) && (
+                <View style={s.row}>
+                  <Text style={[note, { flex: 1 }]}>{t('mcp.files')}</Text>
+                  {!launch && <Switch accessibilityLabel={t('mcp.files')} value={allowFiles}
+                    onValueChange={setAllowFiles} disabled={busy} />}
+                </View>
+              )}
               {write && <Text style={[s.note, { color: p.danger }]}>{t('mcp.risk')}</Text>}
               {button(
                 t('mcp.create'),
@@ -523,6 +563,7 @@ export function AgentConnections({ source, close }: { source: Source; close: () 
                       ...(allBots ? { allBots: true as const, scopeVersion: 3 as const } : {}),
                       label: name.trim() || 'MCP',
                       write: write && canWrite,
+                      ...(supportsFiles && hasDirect && write && canWrite && allowFiles ? { files: true as const } : {}),
                       ...(write && canWrite && mixed ? { sendChats } : {}),
                     })
                     Keyboard.dismiss()

@@ -11,6 +11,7 @@ export type ReportInfo = { id: string; reason: string; urgent: boolean; at: numb
 // Optional host hooks. refuse() is awaited before a code is sent; created() fires after a NEW account commits;
 // reported() fires after a report commits. links are public http(s) pages shown in the app.
 export type Policy = {
+  fileStore?: typeof import('./files').fileStore
   refuse?: (email: string) => Promise<boolean>
   created?: (info: SignupInfo) => void | Promise<void>
   reported?: (info: ReportInfo) => unknown
@@ -36,7 +37,7 @@ function address(value: unknown) {
   return /^[a-z0-9_+.-]{1,64}@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(email) ? email : ''
 }
 
-export async function read(req: Request): Promise<Data | null> {
+export async function read(req: Request, maxBytes = 16384): Promise<Data | null> {
   if (!req.body || req.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json')
     return null
   const reader = req.body.getReader()
@@ -46,7 +47,7 @@ export async function read(req: Request): Promise<Data | null> {
     const { value, done } = await reader.read()
     if (done) break
     size += value.length
-    if (size > 16384) {
+    if (size > maxBytes) {
       void reader.cancel().catch(() => {})
       return null
     }
@@ -101,6 +102,8 @@ export function openInbox(
         if (!/duplicate column/i.test(String(e))) throw e
       }
   const agents = agentTools?.agentStore(db)
+  const files = agents && policy.fileStore?.(db)
+  let uploads = 0
   const links: Record<string, string> = {}
   for (const [name, value] of Object.entries(policy.links ?? {}))
     if (['terms', 'privacy', 'rules'].includes(name) && typeof value === 'string' && /^https?:\/\//i.test(value))
@@ -140,6 +143,7 @@ export function openInbox(
         db.prepare('DELETE FROM ' + table + ' WHERE until<=?').run(now)
       // Closed reports are kept 180 days; open ones stay until an operator closes them.
       db.prepare("DELETE FROM reports WHERE status='closed' AND closed_at<=?").run(now - 180 * 86400000)
+      files?.sweep(now)
       sweepAt = now + 60000
     }
     const row = db
@@ -288,7 +292,23 @@ export function openInbox(
           .prepare('SELECT room FROM members WHERE person=?')
           .all(user)
           .map((row) => String(row.room))
+        if (action === 'addAgent' && data.files !== undefined) {
+          const targets = data.sendChats ?? data.chats
+          if (!files || data.files !== true || data.write !== true || data.allBots !== undefined ||
+              !Array.isArray(targets) || !targets.some((id) => rooms.includes(id) && files.direct(id))) return deny()
+        }
         const dataOut = agents.manage(user, digest, data, rooms, Number(session.until))
+        if (files && dataOut) {
+          if (typeof dataOut.id === 'string' && data.files === true) files.grant(dataOut.id)
+          if (dataOut.agents) return reply({
+            ...dataOut, supportsFiles: true, fileChats: rooms.filter(files.direct),
+            agents: dataOut.agents.map((agent) => {
+              if (!agent.write || !files.granted(String(agent.id))) return agent
+              const writable = 'sendChats' in agent && agent.sendChats ? agent.sendChats : agent.chats
+              return writable.some(files.direct) ? { ...agent, files: true } : agent
+            }),
+          })
+        }
         return dataOut ? reply(dataOut) : deny()
       }
       if (action === 'logout' && !bot) {
@@ -371,6 +391,11 @@ export function openInbox(
           )
           .get(user, room)
       if (!access) return deny(404)
+      if (!bot && files && action === 'download' && access.kind === 'direct' && Number.isSafeInteger(data.seq)) {
+        if (!limit('download:' + user, 30)) return deny(429)
+        const contentBase64 = files.download(room, Number(data.seq))
+        return contentBase64 ? reply({ contentBase64 }) : deny(404)
+      }
       if (!bot && action === 'leave') {
         agents?.leave(user, room)
         db.prepare('DELETE FROM members WHERE room=? AND person=?').run(room, user)
@@ -506,6 +531,7 @@ export function openInbox(
           )
           .all(room, before)
           .reverse()
+        if (!bot && access.kind === 'direct') files?.describe(room, messages)
         const inviteOpen =
           !bot &&
           access.owner === user &&
@@ -565,6 +591,7 @@ export function openInbox(
   async function handleMcp(req: Request, ip: string, expectedOrigin?: string) {
     if (!agentTools || !agents) return deny(404)
     if (!limit('mcp-ip:' + ip, 600)) return deny(429)
+    let allowUpload = false
     return agentTools.mcp(
       req,
       async (key) => {
@@ -583,6 +610,9 @@ export function openInbox(
         if (!g) return null
         if (!limit('mcp:' + g.owner, 120)) return 'limited'
         const owner = g.owner
+        const enabled = files && g.write && !g.allBots && files.allowed(hash(key)) &&
+          (g.sendChats ?? g.chats).some(files.direct) ? files : undefined
+        allowUpload = !!enabled
         function ownedBot(row: Record<string, unknown>) {
           return row.kind === 'bot' && row.owner === owner
         }
@@ -662,6 +692,14 @@ export function openInbox(
                   .all(g.owner, 'me', 'bot', 'bot', 'member', chat, n)
                   .reverse()
               }),
+            sendFile: enabled ? async (chat, file) =>
+              transaction(() => {
+                check(chat)
+                const active = current()
+                if (!active || active.allBots || !agentTools.canSendTo(active, chat) || !enabled.allowed(hash(key)))
+                  throw Error('Unavailable')
+                return enabled.save(owner, chat, file, (text) => send(owner, chat, text) === true)
+              }) : undefined,
             send: async (chat, text) =>
               transaction(() => {
                 check(chat)
@@ -671,7 +709,16 @@ export function openInbox(
           },
         }
       },
-      read,
+      async (request) => {
+        if (!allowUpload) return read(request)
+        if (uploads >= 2) return null
+        uploads++
+        try {
+          return await read(request, 14 * 1024 * 1024)
+        } finally {
+          uploads--
+        }
+      },
       expectedOrigin,
     )
   }

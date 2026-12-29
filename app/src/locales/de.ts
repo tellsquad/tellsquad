@@ -26,6 +26,8 @@ export const de: Messages = {
   'mcp.hidden': "{n} ausgewählte Chats ausgeblendet · Alle anzeigen",
   'mcp.choose': "Chats und Bots auswählen",
   'mcp.readHint': "Der Agent kann bis zu 30 Tage lang aktuelle Nachrichten dieser Chats lesen. Trenne die Verbindung hier, um den Zugriff früher zu beenden.",
+  'mcp.files': "Dateien in ausgewählte Direktchats senden (bis 10 MB)",
+  'mcp.filesPending': "Dateien können erst gesendet werden, wenn beide Personen dem Direktchat beigetreten sind.",
   'mcp.write': "In meinem Namen senden",
   'mcp.risk': "Bots können Aktionen ausführen und Guthaben verbrauchen. Erlaube dies nur vertrauenswürdigen Agenten.",
   'mcp.create': "Verbindung erstellen",
