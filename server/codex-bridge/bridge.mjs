@@ -13,6 +13,7 @@ const execute = promisify(execFile)
 const cloud = 'https://openclawlaunch.com'
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const sessionLife = 8 * 60 * 60 * 1000
+const proxies = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']
 class Stop extends Error {}
 
 function validateOrigin(origin) {
@@ -102,7 +103,7 @@ export function project(input) {
 }
 
 // Never search the selected project's binaries outside the sandbox.
-function environment(cwd) {
+function environment(cwd, full = false) {
   const outside = path => path !== cwd && !path.startsWith(cwd + sep)
   const node = realpathSync(process.execPath)
   const runtime = dirname(node)
@@ -130,6 +131,15 @@ function environment(cwd) {
       throw new Stop('Use absolute home and temporary directories outside the project.')
   }
   for (const k of ['HOME', 'CODEX_HOME', 'USER', 'LOGNAME', 'LANG', 'SSH_AUTH_SOCK', 'TMPDIR', 'SystemRoot']) {
+    if (process.env[k]) env[k] = process.env[k]
+  }
+  // Codex cannot reach its service without these on a computer behind a proxy.
+  for (const k of [...proxies, 'NO_PROXY', 'SSL_CERT_FILE', 'CODEX_CA_CERTIFICATE']) {
+    for (const name of [k, k.toLowerCase()]) if (process.env[name]) env[name] = process.env[name]
+  }
+  // Starting desktop apps, or Windows programs from WSL, needs the local session.
+  if (full) for (const k of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'XDG_SESSION_TYPE',
+    'DBUS_SESSION_BUS_ADDRESS', 'WSL_INTEROP', 'WSL_DISTRO_NAME', 'SHELL', 'TERM']) {
     if (process.env[k]) env[k] = process.env[k]
   }
   function executable(name) {
@@ -170,12 +180,16 @@ export async function sync(cwd) {
 
 export function runCodex(cwd, policy, thread, prompt) {
   if (thread && !uuid.test(thread)) throw new Stop('Invalid thread.')
-  const { env, executable } = environment(cwd)
+  const { env, executable } = environment(cwd, policy.full)
   const args = ['exec', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--json', '--cd', cwd,
-    '--sandbox', policy.write ? 'workspace-write' : 'read-only', '-c', 'approval_policy="never"']
-  if (policy.write) args.push('-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
+    '--sandbox', policy.full ? 'danger-full-access' : policy.write ? 'workspace-write' : 'read-only',
+    '-c', 'approval_policy="never"']
+  if (policy.write && !policy.full) args.push('-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
     '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true')
-  if (policy.write && policy.network) args.push('-c', 'sandbox_workspace_write.network_access=true')
+  if (policy.write && policy.network && !policy.full) args.push('-c', 'sandbox_workspace_write.network_access=true')
+  // Codex itself needs the proxy. Offline shell commands do not, and its URL can hold a password.
+  if (!policy.full && !(policy.write && policy.network)) args.push('-c', 'shell_environment_policy.exclude=' +
+    JSON.stringify(proxies.flatMap(k => [k, k.toLowerCase()])))
   if (thread) args.push('resume', thread)
   args.push('-')
   return new Promise((resolve, reject) => {
@@ -285,11 +299,18 @@ async function main() {
     select = project(await ask('Absolute path to a trusted project folder:'))
     const { env, executable } = environment(select())
     await execute(executable('codex'), ['--version'], { env, timeout: 10000 })
-    console.log('Read-only by default. Codex may read files outside the folder. No interactive approvals.')
-    const write = await ask('Allow project edits? Type WRITE to enable:') === 'WRITE'
-    const network = write && await ask('Allow outbound shell connections? Type NETWORK to enable:') === 'NETWORK'
+    console.log('Choose what Codex may do. It never asks for approval while you are away.')
+    console.log('  Enter  Read only. Codex may read files outside the folder.')
+    console.log('  WRITE  Edit the project inside the Codex sandbox. The sandbox blocks changes elsewhere')
+    console.log('         on the computer, and can block opening apps or Windows programs from WSL.')
+    console.log('  FULL   No sandbox. Codex can run, install, change or delete anything your account can.')
+    const access = await ask('Type WRITE or FULL, or press Enter for read only:')
+    if (!['', 'WRITE', 'FULL'].includes(access)) throw new Stop('Type WRITE or FULL exactly, or press Enter. Start again.')
+    const full = access === 'FULL'
+    const write = full || access === 'WRITE'
+    const network = full || write && await ask('Allow outbound shell connections? Type NETWORK to enable:') === 'NETWORK'
     const sync = write && await ask('Fast-forward clean main from trusted origin before every task? Runs Git outside Codex. Type SYNC:') === 'SYNC'
-    policy = { write, network, sync }
+    policy = { write, network, sync, full }
     console.log('Project', JSON.stringify(select()), policy)
     console.log('Create a dedicated private bot. Never paste its key into chat.')
     process.stdout.write('Bot key for ' + new URL(origin).origin + ' (hidden): ')

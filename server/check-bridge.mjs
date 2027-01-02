@@ -99,7 +99,7 @@ test('CLI receives prompt on stdin and only locally enabled permissions', { skip
   const id = '00000000-0000-4000-8000-000000000000'
   writeFileSync(join(tools, 'codex'), '#!/usr/bin/env node\n' + [
     "const fs=require('fs')",
-    "fs.writeFileSync('call',JSON.stringify([process.argv.slice(2),fs.readFileSync(0,'utf8'),process.env.CODEX_HOME]))",
+    "fs.writeFileSync('call',JSON.stringify([process.argv.slice(2),fs.readFileSync(0,'utf8'),process.env.CODEX_HOME,process.env]))",
     "const emit = obj => console.log(JSON.stringify(obj))",
     "emit({type:'thread.started',thread_id:'" + id + "'})",
     "emit({type:'item.completed',item:{type:'agent_message',text:'final'}})",
@@ -119,6 +119,23 @@ test('CLI receives prompt on stdin and only locally enabled permissions', { skip
     assert.equal(args.includes('sandbox_workspace_write.exclude_slash_tmp=true'), write)
     assert.equal(args.includes('sandbox_workspace_write.exclude_tmpdir_env_var=true'), write)
     assert.equal(args.includes(id), write)
+    assert.equal(args.some(arg => arg.startsWith('shell_environment_policy.exclude=') && arg.includes('"https_proxy"')), !(write && network))
+  }
+  // FULL is the only mode without a sandbox. Session variables reach Codex only there; proxies always do.
+  const vars = { WSL_INTEROP: '/run/WSL/1_interop', DISPLAY: ':0', HTTPS_PROXY: 'http://127.0.0.1:9', UNRELATED_SECRET: 'x' }
+  const before = Object.fromEntries(Object.keys(vars).map(k => [k, process.env[k]]))
+  t.after(() => { for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v })
+  Object.assign(process.env, vars)
+  for (const full of [false, true]) {
+    await runCodex(dir, { write: true, network: true, full }, null, prompt)
+    const [args, , , env] = JSON.parse(readFileSync(join(dir, 'call')))
+    assert.equal(args[args.indexOf('--sandbox')+1], full ? 'danger-full-access' : 'workspace-write')
+    assert.equal(args.some(arg => arg.startsWith('sandbox_workspace_write')), !full)
+    assert.ok(args.includes('approval_policy="never"') && !args.includes(prompt))
+    assert.equal(env.WSL_INTEROP, full ? vars.WSL_INTEROP : undefined)
+    assert.equal(env.DISPLAY, full ? ':0' : undefined)
+    assert.equal(env.HTTPS_PROXY, vars.HTTPS_PROXY)
+    assert.equal(env.UNRELATED_SECRET, undefined)
   }
   assert.throws(() => runCodex(dir, {}, '--last', 'prompt'))
   assert.throws(() => project(homedir()))
